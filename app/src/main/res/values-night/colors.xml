@@ -1,4 +1,9 @@
 <resources>
     <color name="window_bg">#171512</color>
     <color name="icon_bg">#171512</color>
+    <color name="icon_bg_riso">#F4EDE0</color>
+    <color name="icon_bg_bauhaus">#F5F0E6</color>
+    <color name="icon_bg_garden">#16241C</color>
+    <color name="icon_bg_mono">#101010</color>
+    <color name="icon_bg_candy">#FFF0F5</color>
 </resources>

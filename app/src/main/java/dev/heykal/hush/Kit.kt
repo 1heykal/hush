@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -103,10 +104,26 @@ fun Glyph(g: G, modifier: Modifier = Modifier, color: Color = H.c.ink, size: Dp 
 
 enum class Kind { Primary, Soft, Ghost, Danger }
 
-/** Wild theme shapes: sharp corners, thick ink borders, hard offset shadows. */
-val Pal.cardShape: Shape get() = if (wild) RectangleShape else RoundedCornerShape(24.dp)
-val Pal.pillShape: Shape get() = if (wild) RectangleShape else CircleShape
-val Pal.borderW: Dp get() = if (wild) 2.5.dp else 1.dp
+/** Per-style shapes: sharp print styles square off, soft styles round further and drop borders. */
+val Pal.cardShape: Shape get() = when (style) {
+    1 -> RoundedCornerShape(6.dp)                 // Riso
+    2, 4, 5 -> RectangleShape                     // Bauhaus, Broadsheet, Swiss
+    3, 6 -> RoundedCornerShape(28.dp)             // Garden, Dusk
+    7 -> RoundedCornerShape(4.dp)                 // Mono
+    8 -> RoundedCornerShape(32.dp)                // Candy
+    else -> RoundedCornerShape(24.dp)             // Classic, Desert, Ocean
+}
+val Pal.pillShape: Shape get() = if (sharp) RectangleShape else CircleShape
+val Pal.borderW: Dp get() = when (style) {
+    1, 2, 5 -> 2.dp
+    4 -> 1.5.dp
+    3, 6, 8, 9, 10 -> 0.dp                       // soft styles: no border, surface carries it
+    else -> 1.dp
+}
+/** Border colour: ink on print styles, quiet line elsewhere. */
+val Pal.edge: Color get() = if (wild || sharp) ink else line
+/** Selected chip fills solid on Riso/Bauhaus; elsewhere it tints. */
+val Pal.chipFill: Boolean get() = style == 1 || style == 2
 
 @Composable
 fun HButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, kind: Kind = Kind.Primary, enabled: Boolean = true) {
@@ -115,19 +132,19 @@ fun HButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, ki
     when (kind) {
         Kind.Primary -> { bg = c.accent; fg = c.onAccent; bd = Color.Transparent }
         Kind.Soft -> { bg = c.accentSoft; fg = c.accent; bd = Color.Transparent }
-        Kind.Ghost -> { bg = if (c.wild) c.surface else Color.Transparent; fg = c.ink; bd = c.line }
+        Kind.Ghost -> { bg = if (c.wild || c.sharp) c.surface else Color.Transparent; fg = c.ink; bd = c.line }
         Kind.Danger -> { bg = c.claySoft; fg = c.clay; bd = Color.Transparent }
     }
     Box(modifier.then(if (c.wild) Modifier.padding(end = 5.dp, bottom = 5.dp) else Modifier)) {
-        if (c.wild) Box(Modifier.matchParentSize().offset(5.dp, 5.dp).background(c.ink))
+        if (c.wild) Box(Modifier.matchParentSize().offset(5.dp, 5.dp).clip(c.pillShape).background(c.clay))
         Box(
             Modifier.fillMaxWidth().height(52.dp).clip(c.pillShape).background(if (enabled) bg else c.line)
-                .border(c.borderW, if (c.wild) c.ink else bd, c.pillShape).clickable(enabled = enabled, onClick = onClick),
+                .border(c.borderW, if (c.wild || c.sharp) c.ink else bd, c.pillShape).clickable(enabled = enabled, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                if (c.wild) text.uppercase() else text,
-                style = if (c.wild) T.button.copy(fontWeight = FontWeight.Black) else T.button,
+                text,
+                style = if (c.wild) T.button.copy(fontWeight = FontWeight.Bold) else T.button,
                 color = if (enabled) fg else c.muted,
             )
         }
@@ -142,7 +159,7 @@ fun HoldButton(text: String, onDone: () -> Unit, modifier: Modifier = Modifier, 
     val p = remember { Animatable(0f) }
     val shape = c.pillShape
     Box(
-        modifier.height(52.dp).clip(shape).background(c.surface).border(c.borderW, if (c.wild) c.ink else c.line, shape)
+        modifier.height(52.dp).clip(shape).background(c.surface).border(c.borderW, c.edge, shape)
             .pointerInput(Unit) {
                 detectTapGestures(onPress = {
                     val job = scope.launch { p.animateTo(1f, tween(holdMs, easing = LinearEasing)); onDone() }
@@ -163,10 +180,10 @@ fun HCard(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, tint: Co
     val c = H.c
     val shape = c.cardShape
     Box(modifier.fillMaxWidth().then(if (c.wild) Modifier.padding(end = 6.dp, bottom = 6.dp) else Modifier)) {
-        if (c.wild) Box(Modifier.matchParentSize().offset(6.dp, 6.dp).background(c.ink))
+        if (c.wild) Box(Modifier.matchParentSize().offset(6.dp, 6.dp).clip(shape).background(c.accent))
         Column(
             Modifier.fillMaxWidth().clip(shape).background(tint ?: c.surface)
-                .border(c.borderW, if (c.wild) c.ink else c.line, shape)
+                .border(c.borderW, c.edge, shape)
                 .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(18.dp),
             content = content,
         )
@@ -178,14 +195,14 @@ fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
     val c = H.c
     Box(
         Modifier.clip(c.pillShape)
-            .background(if (selected) (if (c.wild) c.accent else c.accentSoft) else Color.Transparent)
-            .border(c.borderW, if (c.wild) c.ink else if (selected) c.accent else c.line, c.pillShape)
+            .background(if (selected) (if (c.chipFill) c.accent else c.accentSoft) else Color.Transparent)
+            .border(c.borderW, if (c.wild || c.sharp) c.ink else if (selected) c.accent else c.line, c.pillShape)
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
         Text(
             text, style = if (c.wild) T.small.copy(fontWeight = FontWeight.Bold) else T.small,
-            color = if (selected) (if (c.wild) c.onAccent else c.accent) else c.ink,
+            color = if (selected) (if (c.chipFill) c.onAccent else c.accent) else c.ink,
         )
     }
 }
@@ -193,7 +210,7 @@ fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
 @Composable
 fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     val c = H.c
-    Row(Modifier.fillMaxWidth().clip(c.pillShape).background(c.bg).border(c.borderW, if (c.wild) c.ink else c.line, c.pillShape).padding(4.dp)) {
+    Row(Modifier.fillMaxWidth().clip(c.pillShape).background(c.bg).border(c.borderW, c.edge, c.pillShape).padding(4.dp)) {
         options.forEachIndexed { i, o ->
             Box(
                 Modifier.weight(1f).clip(c.pillShape).background(if (i == selected) c.accent else Color.Transparent)
@@ -207,7 +224,7 @@ fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
 @Composable
 fun IconBtn(g: G, onClick: () -> Unit, tint: Color = H.c.ink) {
     val c = H.c
-    Box(Modifier.size(44.dp).clip(c.pillShape).background(if (c.wild) c.surface else Color.Transparent).border(c.borderW, if (c.wild) c.ink else c.line, c.pillShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(44.dp).clip(c.pillShape).background(if (c.wild || c.sharp) c.surface else Color.Transparent).border(c.borderW, c.edge, c.pillShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
         Glyph(g, color = tint, size = 22.dp)
     }
 }
@@ -223,9 +240,9 @@ fun Stepper(value: Int, unit: String, onChange: (Int) -> Unit, min: Int, max: In
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         IconBtn(G.Minus, { onChange((value - step).coerceAtLeast(min)) })
         Box(
-            Modifier.widthIn(min = 84.dp).clip(if (c.wild) RectangleShape else RoundedCornerShape(14.dp))
+            Modifier.widthIn(min = 84.dp).clip(if (c.wild || c.sharp) RectangleShape else RoundedCornerShape(14.dp))
                 .background(c.accentSoft)
-                .border(if (c.wild) 2.dp else 0.dp, if (c.wild) c.ink else Color.Transparent, if (c.wild) RectangleShape else RoundedCornerShape(14.dp))
+                .border(if (c.wild || c.sharp) 2.dp else 0.dp, if (c.wild || c.sharp) c.ink else Color.Transparent, if (c.wild || c.sharp) RectangleShape else RoundedCornerShape(14.dp))
                 .clickable { typing = true }.padding(horizontal = 10.dp, vertical = 9.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -268,23 +285,30 @@ fun Header(title: String, sub: String? = null, back: (() -> Unit)? = null, trail
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             if (back != null) { IconBtn(G.Back, back); Spacer(Modifier.width(12.dp)) }
             Column(Modifier.weight(1f)) {
-                Text(
-                    if (c.wild) title.uppercase() else title,
-                    style = if (c.wild) T.display.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif, fontWeight = FontWeight.Black) else T.display,
-                    color = c.ink,
-                )
-                if (sub != null) Text(if (c.wild) sub.uppercase() else sub, style = T.small, color = c.muted)
+                Box {
+                    if (c.wild) Text(title, style = T.display.copy(fontWeight = FontWeight.Bold),
+                        color = c.clay, modifier = Modifier.offset(2.5.dp, 2.5.dp))
+                    Text(
+                        when (c.style) { 5 -> title.uppercase(); 7 -> title.lowercase(); else -> title },
+                        style = when (c.style) {
+                            1, 4 -> T.display.copy(fontWeight = FontWeight.Bold)
+                            2, 5 -> T.display.copy(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Black)
+                            7 -> T.display.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                            8 -> T.display.copy(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold)
+                            else -> T.display
+                        },
+                        color = if (c.wild) c.accent else c.ink,
+                    )
+                }
+                if (sub != null) Text(sub, style = T.small, color = c.muted)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), content = trailing)
         }
-        if (c.wild) {
-            Box(Modifier.fillMaxWidth().background(c.ink).padding(vertical = 5.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    "FOCUS  \u2605  BLOCK  \u2605  BREATHE  \u2605  FOCUS  \u2605  BLOCK",
-                    style = T.label.copy(fontWeight = FontWeight.Black), color = c.sun, maxLines = 1,
-                )
-            }
-            Spacer(Modifier.height(10.dp))
+        if (c.style == 4) {   // Broadsheet: double rule under the masthead
+            Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(3.dp).background(c.ink))
+            Spacer(Modifier.height(3.dp))
+            Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp).height(1.dp).background(c.ink))
+            Spacer(Modifier.height(8.dp))
         }
     }
 }

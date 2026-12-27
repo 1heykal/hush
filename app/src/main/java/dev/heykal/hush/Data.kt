@@ -13,7 +13,8 @@ import java.util.concurrent.Executors
 data class Task(val id: String, val title: String, val focusMin: Int, val breakMin: Int, val updatedAt: Long)
 data class Prefs(
     val theme: Int = 0,                 // mode: 0 system, 1 light, 2 dark
-    val wild: Boolean = false,          // style axis, independent of mode: Poster design
+    val style: Int = 0,                 // style axis, independent of mode (0 Classic .. 10 Ocean)
+    val icon: Int = 0,                  // launcher icon choice (0 Classic .. 5 Candy)
     val focusTone: String = "glass",
     val breakTone: String = "chime",
     val defaultFocus: Int = 30,
@@ -89,7 +90,7 @@ object Codec {
         o.put("account", d.accountId?.let { JSONObject().put("id", it) } ?: JSONObject.NULL)
         o.put("deviceId", d.deviceId)
         o.put("prefs", JSONObject()
-            .put("theme", d.prefs.theme).put("wild", d.prefs.wild).put("focusTone", d.prefs.focusTone).put("breakTone", d.prefs.breakTone)
+            .put("theme", d.prefs.theme).put("style", d.prefs.style).put("wild", d.prefs.style == 1).put("icon", d.prefs.icon).put("focusTone", d.prefs.focusTone).put("breakTone", d.prefs.breakTone)
             .put("defaultFocus", d.prefs.defaultFocus).put("defaultBreak", d.prefs.defaultBreak)
             .put("graphMode", d.prefs.graphMode).put("graphRange", d.prefs.graphRange)
             .put("draftOpen", d.prefs.draftOpen).put("draftMinutes", d.prefs.draftMinutes)
@@ -134,7 +135,9 @@ object Codec {
         val d0 = Prefs()
         val prefs = if (p == null) d0 else Prefs(
             p.optInt("theme", d0.theme).let { if (it == 3) 1 else it },
-            p.optBoolean("wild", p.optInt("theme", 0) == 3),
+            if (p.has("style")) p.optInt("style", 0).coerceIn(0, 10)
+            else if (p.optBoolean("wild", p.optInt("theme", 0) == 3)) 1 else 0,
+            p.optInt("icon", 0).coerceIn(0, 5),
             p.optString("focusTone", d0.focusTone), p.optString("breakTone", d0.breakTone),
             p.optInt("defaultFocus", d0.defaultFocus), p.optInt("defaultBreak", d0.defaultBreak),
             p.optInt("graphMode", d0.graphMode), p.optInt("graphRange", d0.graphRange),

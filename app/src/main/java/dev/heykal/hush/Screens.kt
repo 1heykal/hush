@@ -1,6 +1,8 @@
 package dev.heykal.hush
 
+import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -20,7 +22,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -805,6 +809,61 @@ fun SavedScreen(onBack: () -> Unit) {
     }
 }
 
+// ---------------------------------------------------------------- app icon switcher
+
+val ICON_NAMES = listOf("Classic", "Riso", "Bauhaus", "Garden", "Mono", "Candy")
+private val ICON_ALIASES = listOf("IconClassic", "IconRiso", "IconBauhaus", "IconGarden", "IconMono", "IconCandy")
+
+/** Enable the chosen launcher alias first, then disable the rest, so there is never zero. */
+private fun switchIcon(ctx: android.content.Context, index: Int) {
+    val pm = ctx.packageManager
+    ICON_ALIASES.forEachIndexed { i, alias ->
+        if (i == index) pm.setComponentEnabledSetting(
+            ComponentName(ctx.packageName, "dev.heykal.hush.$alias"),
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP)
+    }
+    ICON_ALIASES.forEachIndexed { i, alias ->
+        if (i != index) pm.setComponentEnabledSetting(
+            ComponentName(ctx.packageName, "dev.heykal.hush.$alias"),
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)
+    }
+}
+
+/** Mini Compose drawings matching the adaptive-icon vectors. */
+@Composable
+private fun IconPreview(index: Int) {
+    val bg = listOf(0xFFF3EFE6, 0xFFF4EDE0, 0xFFF5F0E6, 0xFF16241C, 0xFF101010, 0xFFFFF0F5)[index]
+    Box(
+        Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(Color(bg)),
+        contentAlignment = Alignment.Center,
+    ) {
+        when (index) {
+            0 -> Box(Modifier.size(26.dp).clip(CircleShape).border(3.dp, Color(0xFF2F4A87), CircleShape),
+                contentAlignment = Alignment.BottomCenter) {
+                Box(Modifier.size(9.dp).clip(CircleShape).background(Color(0xFF4F8160)))
+            }
+            1 -> Box {
+                Text("H", style = T.h.copy(fontWeight = FontWeight.Black), color = Color(0xFFE4572E),
+                    modifier = Modifier.offset(2.dp, 2.dp))
+                Text("H", style = T.h.copy(fontWeight = FontWeight.Black), color = Color(0xFF2B4B9B))
+            }
+            2 -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(Modifier.size(22.dp).clip(CircleShape).background(Color(0xFFE30613)))
+                Spacer(Modifier.height(3.dp))
+                Box(Modifier.size(width = 24.dp, height = 8.dp).background(Color(0xFF1D4E9E)))
+            }
+            3 -> Box(Modifier.size(width = 20.dp, height = 30.dp)
+                .clip(RoundedCornerShape(topStart = 20.dp, bottomEnd = 20.dp))
+                .border(2.5.dp, Color(0xFF7FA886), RoundedCornerShape(topStart = 20.dp, bottomEnd = 20.dp)))
+            4 -> Text(">_", style = T.h.copy(fontWeight = FontWeight.Bold), color = Color(0xFF9BE15D))
+            else -> Box(Modifier.size(26.dp).clip(CircleShape).background(Color(0xFFFF7BAC)),
+                contentAlignment = Alignment.Center) {
+                Box(Modifier.size(11.dp).clip(CircleShape).background(Color(0xFF7B61C9)))
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- settings
 
 @Composable
@@ -827,8 +886,59 @@ fun SettingsScreen(perms: PermState, fix: Fixes, onBack: () -> Unit, onExport: (
                 Segmented(listOf("System", "Light", "Dark"), p.theme) { v -> set { it.copy(theme = v) } }
                 Spacer(Modifier.height(14.dp))
                 Text("Style", style = T.small, color = c.muted)
-                Spacer(Modifier.height(6.dp))
-                Segmented(listOf("Classic", "Wild"), if (p.wild) 1 else 0) { v -> set { it.copy(wild = v == 1) } }
+                Spacer(Modifier.height(8.dp))
+                STYLE_NAMES.chunked(3).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { name ->
+                            val i = STYLE_NAMES.indexOf(name)
+                            val pal = palFor(i, c.dark)
+                            val on = p.style == i
+                            Column(
+                                Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
+                                    .background(pal.bg)
+                                    .border(if (on) 2.5.dp else 1.dp, if (on) c.accent else c.line, RoundedCornerShape(14.dp))
+                                    .clickable { set { it.copy(style = i) } }
+                                    .padding(vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Box(Modifier.size(14.dp).clip(CircleShape).background(pal.accent))
+                                    Box(Modifier.size(14.dp).clip(CircleShape).background(pal.clay))
+                                    Box(Modifier.size(14.dp).clip(CircleShape).background(pal.sun))
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text(name, style = T.label, color = pal.ink, maxLines = 1)
+                            }
+                        }
+                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+            HCard {
+                Text("App icon", style = T.h, color = c.ink)
+                Text("Pick a launcher icon. The home screen may take a moment to catch up.", style = T.small, color = c.muted)
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ICON_NAMES.forEachIndexed { i, name ->
+                        val on = p.icon == i
+                        Column(
+                            Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
+                                .border(if (on) 2.5.dp else 1.dp, if (on) c.accent else c.line, RoundedCornerShape(14.dp))
+                                .clickable {
+                                    set { it.copy(icon = i) }
+                                    switchIcon(ctx, i)
+                                    Toast.makeText(ctx, "Icon set to $name", Toast.LENGTH_SHORT).show()
+                                }
+                                .padding(vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            IconPreview(i)
+                            Spacer(Modifier.height(5.dp))
+                            Text(name, style = T.label, color = c.ink, maxLines = 1)
+                        }
+                    }
+                }
             }
             HCard {
                 Text("Alert tones", style = T.h, color = c.ink)

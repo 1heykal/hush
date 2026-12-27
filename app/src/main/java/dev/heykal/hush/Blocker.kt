@@ -128,7 +128,7 @@ object Guard {
             val card = ComposeView(c).apply {
                 setContent {
                     val d by Store.data.collectAsState()
-                    HushTheme(d.prefs.theme, d.prefs.wild) {
+                    HushTheme(d.prefs.theme, d.prefs.style) {
                         BlockCard(pkg, 0, onClose = { leave(c, pkg) }, onOpenHush = { openHush(c) })
                     }
                 }
@@ -209,7 +209,7 @@ class BlockActivity : ComponentActivity() {
         pkg = intent.getStringExtra("pkg") ?: ""
         setContent {
             val d by Store.data.collectAsState()
-            HushTheme(d.prefs.theme, d.prefs.wild) {
+            HushTheme(d.prefs.theme, d.prefs.style) {
                 BlockCard(pkg, shown, onClose = { Guard.leave(applicationContext, pkg); finish() }, onOpenHush = {
                     startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     finish()

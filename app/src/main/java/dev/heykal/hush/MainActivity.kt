@@ -61,9 +61,10 @@ class MainActivity : ComponentActivity() {
         }
         if (uri == null) {
             if (intent.action == Intent.ACTION_SEND)
-                Toast.makeText(this, "Hush didn't receive a file", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "Hush didn't receive a file (type=${intent.type})", Toast.LENGTH_LONG).show()
             return
         }
+        Toast.makeText(this, "Update received, opening installer...", Toast.LENGTH_SHORT).show()
         Thread {
             // Sniff the content: chat apps share APKs with generic types and no
             // filename, so type/name checks miss. APK = zip (PK), suggestions = JSON text.
@@ -79,6 +80,14 @@ class MainActivity : ComponentActivity() {
                 runCatching { f.writeBytes(bytes) }
                 val fileUri = androidx.core.content.FileProvider.getUriForFile(this, "dev.heykal.hush.files", f)
                 runOnUiThread {
+                    if (!packageManager.canRequestPackageInstalls()) {
+                        Toast.makeText(this, "Allow Hush to install updates, then share again", Toast.LENGTH_LONG).show()
+                        runCatching {
+                            startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                android.net.Uri.parse("package:$packageName")))
+                        }
+                        return@runOnUiThread
+                    }
                     val install = Intent(Intent.ACTION_VIEW).apply {
                         setDataAndType(fileUri, "application/vnd.android.package-archive")
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -114,7 +123,7 @@ class MainActivity : ComponentActivity() {
                 )
                 onDispose {}
             }
-            HushTheme(d.prefs.theme, d.prefs.wild) { Root(this, permTick) }
+            HushTheme(d.prefs.theme, d.prefs.style) { Root(this, permTick) }
         }
     }
 }
@@ -184,7 +193,7 @@ private fun BottomBar(selected: Int, onSelect: (Int) -> Unit) {
     val c = H.c
     val items = listOf("Today" to G.Focus, "Tasks" to G.Tasks, "Apps" to G.Apps, "Insights" to G.Bars)
     Column(Modifier.fillMaxWidth().background(c.surface)) {
-        Box(Modifier.fillMaxWidth().height(if (c.wild) 3.dp else 1.dp).background(if (c.wild) c.ink else c.line))
+        Box(Modifier.fillMaxWidth().height(if (c.wild || c.sharp) 3.dp else 1.dp).background(if (c.wild || c.sharp) c.ink else c.line))
         Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 8.dp)) {
             items.forEachIndexed { i, (label, g) ->
                 val on = i == selected
@@ -193,10 +202,10 @@ private fun BottomBar(selected: Int, onSelect: (Int) -> Unit) {
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(
-                        Modifier.clip(if (c.wild) androidx.compose.ui.graphics.RectangleShape else CircleShape)
-                            .background(if (on) (if (c.wild) c.accent else c.accentSoft) else androidx.compose.ui.graphics.Color.Transparent)
+                        Modifier.clip(if (c.wild || c.sharp) androidx.compose.ui.graphics.RectangleShape else CircleShape)
+                            .background(if (on) (if (c.chipFill || c.style == 5) c.accent else c.accentSoft) else androidx.compose.ui.graphics.Color.Transparent)
                             .padding(horizontal = 18.dp, vertical = 6.dp),
-                    ) { Glyph(g, color = if (on) (if (c.wild) c.onAccent else c.accent) else c.muted, size = 24.dp, weight = if (on) 2.1f else 1.8f) }
+                    ) { Glyph(g, color = if (on) (if (c.chipFill || c.style == 5) c.onAccent else c.accent) else c.muted, size = 24.dp, weight = if (on) 2.1f else 1.8f) }
                     Spacer(Modifier.height(2.dp))
                     Text(label, style = T.label, color = if (on) c.ink else c.muted)
                 }
