@@ -48,39 +48,53 @@ class MainActivity : ComponentActivity() {
         handleShared(intent)
     }
 
-    /** suggestions.json shared/opened into Hush: import it, toast the result. */
+    /** A file shared/opened into Hush: an APK goes to the installer, suggestions.json imports. */
     private fun handleShared(intent: Intent?) {
-        val uri: Uri = when (intent?.action) {
-            @Suppress("DEPRECATION") Intent.ACTION_SEND -> intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+        if (intent == null) return
+        @Suppress("DEPRECATION")
+        val uri: Uri? = when (intent.action) {
+            Intent.ACTION_SEND -> intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+                ?: intent.data
             Intent.ACTION_VIEW -> intent.data
             else -> null
-        } ?: return
-        // An APK shared into Hush goes straight to the system installer.
-        val type = intent?.type ?: contentResolver.getType(uri)
-        val name = runCatching {
-            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { if (it.moveToFirst()) it.getString(0) else null }
-        }.getOrNull()
-        if (type == "application/vnd.android.package-archive" || name?.endsWith(".apk", true) == true) {
-            val install = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            runCatching { startActivity(install) }
-                .onFailure { Toast.makeText(this, "Couldn't open the installer for that file", Toast.LENGTH_LONG).show() }
+        }
+        if (uri == null) {
+            if (intent.action == Intent.ACTION_SEND)
+                Toast.makeText(this, "Hush didn't receive a file", Toast.LENGTH_LONG).show()
             return
         }
         Thread {
-            val text = runCatching {
-                contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
-            }.getOrNull()
-            val n = if (text == null) -1 else Daily.import(this, text)
-            runOnUiThread {
-                Toast.makeText(
-                    this,
-                    if (n > 0) "Suggestions updated: $n entries" else "That file isn't a valid suggestions file",
-                    Toast.LENGTH_LONG,
-                ).show()
+            // Sniff the content: chat apps share APKs with generic types and no
+            // filename, so type/name checks miss. APK = zip (PK), suggestions = JSON text.
+            val bytes = runCatching { contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+            if (bytes == null || bytes.isEmpty()) {
+                runOnUiThread { Toast.makeText(this, "Couldn't read that file", Toast.LENGTH_LONG).show() }
+                return@Thread
+            }
+            val isApk = bytes.size > 2 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()
+            if (isApk) {
+                val dir = java.io.File(cacheDir, "updates").apply { mkdirs() }
+                val f = java.io.File(dir, "update.apk")
+                runCatching { f.writeBytes(bytes) }
+                val fileUri = androidx.core.content.FileProvider.getUriForFile(this, "dev.heykal.hush.files", f)
+                runOnUiThread {
+                    val install = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(fileUri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    runCatching { startActivity(install) }
+                        .onFailure { Toast.makeText(this, "Couldn't open the installer", Toast.LENGTH_LONG).show() }
+                }
+            } else {
+                val n = Daily.import(this, String(bytes, Charsets.UTF_8))
+                runOnUiThread {
+                    Toast.makeText(
+                        this,
+                        if (n > 0) "Suggestions updated: $n entries" else "That file isn't a valid suggestions file",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
             }
         }.start()
     }
