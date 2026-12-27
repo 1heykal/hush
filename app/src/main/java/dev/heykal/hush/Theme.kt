@@ -39,6 +39,12 @@ val WildPal = Pal(false, Color(0xFFFFF6E5), Color.White, Color(0xFF141414), Colo
     Color(0xFF00B8A9), Color(0xFFD2F2EE), Color(0xFFD90429), Color(0xFFFBDCE2), Color(0xFFFFC700), Color(0xFFFFF0C2),
     Color(0xFF0090C4), Color(0xFFD9F0FA), Color(0xFF7B2CBF), Color(0xFFEAD9FA), wild = true)
 
+/** Wild Poster after dark: black paper, cream ink, same loud accents. */
+val WildDarkPal = Pal(true, Color(0xFF141414), Color(0xFF1F1F1F), Color(0xFFFFF6E5), Color(0xFFB8AE97), Color(0xFFFFF6E5),
+    Color(0xFFFF5C1F), Color.White, Color(0xFF4A2408),
+    Color(0xFF00C9B7), Color(0xFF0B3532), Color(0xFFFF4D6D), Color(0xFF45121E), Color(0xFFFFC700), Color(0xFF453500),
+    Color(0xFF4DC3FF), Color(0xFF12303F), Color(0xFFB388FF), Color(0xFF2E1F4A), wild = true)
+
 val LocalPal = staticCompositionLocalOf { LightPal }
 
 object H {
@@ -58,12 +64,12 @@ object T {
 }
 
 @Composable
-fun isDark(theme: Int): Boolean = when (theme) { 1, 3 -> false; 2 -> true; else -> isSystemInDarkTheme() }
+fun isDark(theme: Int): Boolean = when (theme) { 1 -> false; 2 -> true; else -> isSystemInDarkTheme() }
 
 @Composable
-fun HushTheme(theme: Int, content: @Composable () -> Unit) {
+fun HushTheme(theme: Int, wild: Boolean = false, content: @Composable () -> Unit) {
     val dark = isDark(theme)
-    val p = when (theme) { 3 -> WildPal; else -> if (dark) DarkPal else LightPal }
+    val p = if (wild) (if (dark) WildDarkPal else WildPal) else if (dark) DarkPal else LightPal
     val scheme = if (dark) darkColorScheme(
         primary = p.accent, onPrimary = p.onAccent, background = p.bg, onBackground = p.ink,
         surface = p.surface, onSurface = p.ink, surfaceVariant = p.line, onSurfaceVariant = p.muted,

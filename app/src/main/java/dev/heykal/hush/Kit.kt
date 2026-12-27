@@ -115,10 +115,10 @@ fun HButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, ki
     when (kind) {
         Kind.Primary -> { bg = c.accent; fg = c.onAccent; bd = Color.Transparent }
         Kind.Soft -> { bg = c.accentSoft; fg = c.accent; bd = Color.Transparent }
-        Kind.Ghost -> { bg = Color.Transparent; fg = c.ink; bd = c.line }
+        Kind.Ghost -> { bg = if (c.wild) c.surface else Color.Transparent; fg = c.ink; bd = c.line }
         Kind.Danger -> { bg = c.claySoft; fg = c.clay; bd = Color.Transparent }
     }
-    Box(modifier) {
+    Box(modifier.then(if (c.wild) Modifier.padding(end = 5.dp, bottom = 5.dp) else Modifier)) {
         if (c.wild) Box(Modifier.matchParentSize().offset(5.dp, 5.dp).background(c.ink))
         Box(
             Modifier.fillMaxWidth().height(52.dp).clip(c.pillShape).background(if (enabled) bg else c.line)
@@ -162,7 +162,7 @@ fun HoldButton(text: String, onDone: () -> Unit, modifier: Modifier = Modifier, 
 fun HCard(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, tint: Color? = null, content: @Composable ColumnScope.() -> Unit) {
     val c = H.c
     val shape = c.cardShape
-    Box(modifier.fillMaxWidth()) {
+    Box(modifier.fillMaxWidth().then(if (c.wild) Modifier.padding(end = 6.dp, bottom = 6.dp) else Modifier)) {
         if (c.wild) Box(Modifier.matchParentSize().offset(6.dp, 6.dp).background(c.ink))
         Column(
             Modifier.fillMaxWidth().clip(shape).background(tint ?: c.surface)
@@ -223,7 +223,9 @@ fun Stepper(value: Int, unit: String, onChange: (Int) -> Unit, min: Int, max: In
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         IconBtn(G.Minus, { onChange((value - step).coerceAtLeast(min)) })
         Box(
-            Modifier.widthIn(min = 84.dp).clip(RoundedCornerShape(14.dp)).background(c.accentSoft)
+            Modifier.widthIn(min = 84.dp).clip(if (c.wild) RectangleShape else RoundedCornerShape(14.dp))
+                .background(c.accentSoft)
+                .border(if (c.wild) 2.dp else 0.dp, if (c.wild) c.ink else Color.Transparent, if (c.wild) RectangleShape else RoundedCornerShape(14.dp))
                 .clickable { typing = true }.padding(horizontal = 10.dp, vertical = 9.dp),
             contentAlignment = Alignment.Center,
         ) {

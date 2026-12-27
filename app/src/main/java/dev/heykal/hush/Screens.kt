@@ -822,7 +822,13 @@ fun SettingsScreen(perms: PermState, fix: Fixes, onBack: () -> Unit, onExport: (
             HCard {
                 Text("Appearance", style = T.h, color = c.ink)
                 Spacer(Modifier.height(12.dp))
-                Segmented(listOf("System", "Light", "Dark", "Wild"), p.theme) { v -> set { it.copy(theme = v) } }
+                Text("Mode", style = T.small, color = c.muted)
+                Spacer(Modifier.height(6.dp))
+                Segmented(listOf("System", "Light", "Dark"), p.theme) { v -> set { it.copy(theme = v) } }
+                Spacer(Modifier.height(14.dp))
+                Text("Style", style = T.small, color = c.muted)
+                Spacer(Modifier.height(6.dp))
+                Segmented(listOf("Classic", "Wild"), if (p.wild) 1 else 0) { v -> set { it.copy(wild = v == 1) } }
             }
             HCard {
                 Text("Alert tones", style = T.h, color = c.ink)

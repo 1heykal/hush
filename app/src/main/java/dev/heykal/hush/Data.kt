@@ -12,7 +12,8 @@ import java.util.concurrent.Executors
 
 data class Task(val id: String, val title: String, val focusMin: Int, val breakMin: Int, val updatedAt: Long)
 data class Prefs(
-    val theme: Int = 0,                 // 0 system, 1 light, 2 dark
+    val theme: Int = 0,                 // mode: 0 system, 1 light, 2 dark
+    val wild: Boolean = false,          // style axis, independent of mode: Poster design
     val focusTone: String = "glass",
     val breakTone: String = "chime",
     val defaultFocus: Int = 30,
@@ -88,7 +89,7 @@ object Codec {
         o.put("account", d.accountId?.let { JSONObject().put("id", it) } ?: JSONObject.NULL)
         o.put("deviceId", d.deviceId)
         o.put("prefs", JSONObject()
-            .put("theme", d.prefs.theme).put("focusTone", d.prefs.focusTone).put("breakTone", d.prefs.breakTone)
+            .put("theme", d.prefs.theme).put("wild", d.prefs.wild).put("focusTone", d.prefs.focusTone).put("breakTone", d.prefs.breakTone)
             .put("defaultFocus", d.prefs.defaultFocus).put("defaultBreak", d.prefs.defaultBreak)
             .put("graphMode", d.prefs.graphMode).put("graphRange", d.prefs.graphRange)
             .put("draftOpen", d.prefs.draftOpen).put("draftMinutes", d.prefs.draftMinutes)
@@ -132,7 +133,9 @@ object Codec {
         val p = o.optJSONObject("prefs")
         val d0 = Prefs()
         val prefs = if (p == null) d0 else Prefs(
-            p.optInt("theme", d0.theme), p.optString("focusTone", d0.focusTone), p.optString("breakTone", d0.breakTone),
+            p.optInt("theme", d0.theme).let { if (it == 3) 1 else it },
+            p.optBoolean("wild", p.optInt("theme", 0) == 3),
+            p.optString("focusTone", d0.focusTone), p.optString("breakTone", d0.breakTone),
             p.optInt("defaultFocus", d0.defaultFocus), p.optInt("defaultBreak", d0.defaultBreak),
             p.optInt("graphMode", d0.graphMode), p.optInt("graphRange", d0.graphRange),
             p.optBoolean("draftOpen", d0.draftOpen), p.optInt("draftMinutes", d0.draftMinutes),

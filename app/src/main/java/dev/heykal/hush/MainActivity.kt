@@ -114,7 +114,7 @@ class MainActivity : ComponentActivity() {
                 )
                 onDispose {}
             }
-            HushTheme(d.prefs.theme) { Root(this, permTick) }
+            HushTheme(d.prefs.theme, d.prefs.wild) { Root(this, permTick) }
         }
     }
 }
@@ -184,7 +184,7 @@ private fun BottomBar(selected: Int, onSelect: (Int) -> Unit) {
     val c = H.c
     val items = listOf("Today" to G.Focus, "Tasks" to G.Tasks, "Apps" to G.Apps, "Insights" to G.Bars)
     Column(Modifier.fillMaxWidth().background(c.surface)) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(c.line))
+        Box(Modifier.fillMaxWidth().height(if (c.wild) 3.dp else 1.dp).background(if (c.wild) c.ink else c.line))
         Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 8.dp)) {
             items.forEachIndexed { i, (label, g) ->
                 val on = i == selected
@@ -193,9 +193,10 @@ private fun BottomBar(selected: Int, onSelect: (Int) -> Unit) {
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(
-                        Modifier.clip(CircleShape).background(if (on) c.accentSoft else androidx.compose.ui.graphics.Color.Transparent)
+                        Modifier.clip(if (c.wild) androidx.compose.ui.graphics.RectangleShape else CircleShape)
+                            .background(if (on) (if (c.wild) c.accent else c.accentSoft) else androidx.compose.ui.graphics.Color.Transparent)
                             .padding(horizontal = 18.dp, vertical = 6.dp),
-                    ) { Glyph(g, color = if (on) c.accent else c.muted, size = 24.dp, weight = if (on) 2.1f else 1.8f) }
+                    ) { Glyph(g, color = if (on) (if (c.wild) c.onAccent else c.accent) else c.muted, size = 24.dp, weight = if (on) 2.1f else 1.8f) }
                     Spacer(Modifier.height(2.dp))
                     Text(label, style = T.label, color = if (on) c.ink else c.muted)
                 }
