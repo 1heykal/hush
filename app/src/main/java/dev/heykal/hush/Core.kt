@@ -1,0 +1,290 @@
+package dev.heykal.hush
+
+import java.util.UUID
+
+/** Pure logic: no Android imports, so it can be unit-tested on a plain JVM. */
+
+class AppInfo(val pkg: String, val label: String)
+
+enum class Phase { FOCUS, OVERTIME, BREAK, OPEN }
+enum class Note { FOCUS_DONE, BREAK_DONE }
+enum class StreakState { DONE, PENDING, AT_RISK }
+
+data class Active(
+    val phase: Phase,
+    val taskId: String?,
+    val title: String,
+    val startedAt: Long,
+    val phaseStart: Long,
+    val phaseMs: Long,          // planned length of this phase; 0 = counts up (OPEN, OVERTIME)
+    val breakMin: Int,
+    val focusMs: Long = 0,      // focus time banked from finished blocks
+    val overtimeMs: Long = 0,   // overtime banked from finished overtime stretches
+    val blocks: Int = 0,        // blocked launch attempts during this session
+    val focusMin: Int = 0,      // planned focus block length; a fresh block of this size follows an early break
+    val earlyBreak: Boolean = false, // current BREAK returns to a new focus block instead of ending the session
+    val breakMs: Long = 0,      // break time banked from finished early breaks
+) {
+    val blocking: Boolean get() = phase != Phase.BREAK
+    val endsAt: Long get() = if (phaseMs > 0) phaseStart + phaseMs else 0L
+}
+
+data class SessionLog(
+    val id: String, val title: String, val start: Long, val end: Long,
+    val focusMs: Long, val overtimeMs: Long, val breakMs: Long, val blocks: Int, val open: Boolean,
+)
+
+data class Advance(val active: Active?, val log: SessionLog?, val note: Note)
+
+object Core {
+    fun focus(title: String, taskId: String?, minutes: Int, breakMin: Int, now: Long) =
+        Active(Phase.FOCUS, taskId, title, now, now, minutes * 60_000L, breakMin, focusMin = minutes)
+
+    fun open(title: String, now: Long) = Active(Phase.OPEN, null, title, now, now, 0, 0)
+
+    /** Timer-driven transitions. Idempotent: returns null when nothing is due. */
+    fun advance(a: Active, now: Long): Advance? {
+        val end = a.phaseStart + a.phaseMs
+        return when {
+            a.phase == Phase.FOCUS && now >= end -> Advance(
+                a.copy(phase = Phase.OVERTIME, phaseStart = end, phaseMs = 0, focusMs = a.focusMs + a.phaseMs),
+                null, Note.FOCUS_DONE,
+            )
+            // An early break rolls straight into a fresh full focus block and re-locks.
+            a.phase == Phase.BREAK && a.earlyBreak && a.focusMin > 0 && now >= end -> Advance(
+                a.copy(
+                    phase = Phase.FOCUS, phaseStart = end, phaseMs = a.focusMin * 60_000L,
+                    earlyBreak = false, breakMs = a.breakMs + a.phaseMs,
+                ),
+                null, Note.BREAK_DONE,
+            )
+            a.phase == Phase.BREAK && now >= end -> Advance(null, finish(a, end), Note.BREAK_DONE)
+            else -> null
+        }
+    }
+
+    fun toBreak(a: Active, now: Long): Active? {
+        if (a.phase != Phase.OVERTIME || a.breakMin <= 0) return null
+        return a.copy(
+            phase = Phase.BREAK, phaseStart = now, phaseMs = a.breakMin * 60_000L, earlyBreak = false,
+            overtimeMs = a.overtimeMs + (now - a.phaseStart).coerceAtLeast(0),
+        )
+    }
+
+    /**
+     * Break taken mid-block (30 of 45): elapsed minutes count as focused, apps unlock for the
+     * break length, then advance() starts a fresh full block. Break length is the session's
+     * breakMin, falling back to the default, then 5, so it works even with breaks set to 0.
+     */
+    fun earlyBreak(a: Active, now: Long, fallbackBreakMin: Int): Active? {
+        if (a.phase != Phase.FOCUS) return null
+        val len = when {
+            a.breakMin > 0 -> a.breakMin
+            fallbackBreakMin > 0 -> fallbackBreakMin
+            else -> 5
+        }
+        val spent = (now - a.phaseStart).coerceIn(0, a.phaseMs)
+        return a.copy(
+            phase = Phase.BREAK, phaseStart = now, phaseMs = len * 60_000L, earlyBreak = true,
+            focusMs = a.focusMs + spent,
+            focusMin = if (a.focusMin > 0) a.focusMin else (a.phaseMs / 60_000L).toInt(),
+        )
+    }
+
+    /** Cut an early break short: bank the break time taken and start the next block now. */
+    fun skipBreak(a: Active, now: Long): Active? {
+        if (a.phase != Phase.BREAK || !a.earlyBreak || a.focusMin <= 0) return null
+        val spent = (now - a.phaseStart).coerceIn(0, a.phaseMs)
+        return a.copy(
+            phase = Phase.FOCUS, phaseStart = now, phaseMs = a.focusMin * 60_000L,
+            earlyBreak = false, breakMs = a.breakMs + spent,
+        )
+    }
+
+    fun finish(a: Active, now: Long): SessionLog {
+        val spent = (now - a.phaseStart).coerceAtLeast(0)
+        var focus = a.focusMs; var over = a.overtimeMs; var brk = a.breakMs
+        when (a.phase) {
+            Phase.FOCUS -> focus += minOf(spent, a.phaseMs)
+            Phase.OPEN -> focus = spent
+            Phase.OVERTIME -> over += spent
+            Phase.BREAK -> brk += minOf(spent, a.phaseMs)
+        }
+        return SessionLog(UUID.randomUUID().toString(), a.title, a.startedAt, now, focus, over, brk, a.blocks, a.phase == Phase.OPEN)
+    }
+
+    // ---- usage aggregation -------------------------------------------------
+
+    /** type 1 = foreground, 2 = background, 16 = screen off (UsageEvents.Event constants). */
+    data class Ev(val pkg: String, val type: Int, val t: Long)
+
+    fun foregroundTimes(events: List<Ev>, end: Long): Map<String, Long> {
+        val open = HashMap<String, Long>()
+        val out = HashMap<String, Long>()
+        for (e in events) when (e.type) {
+            1 -> if (!open.containsKey(e.pkg)) open[e.pkg] = e.t
+            2 -> open.remove(e.pkg)?.let { out[e.pkg] = (out[e.pkg] ?: 0L) + (e.t - it).coerceAtLeast(0) }
+            16 -> { for ((p, s) in open) out[p] = (out[p] ?: 0L) + (e.t - s).coerceAtLeast(0); open.clear() }
+        }
+        for ((p, s) in open) out[p] = (out[p] ?: 0L) + (end - s).coerceAtLeast(0)
+        return out
+    }
+
+    /**
+     * Polling-friendly foreground tracker. Feed it whatever queryEvents(w.from, now) returns, every poll.
+     * Overlapping windows are fine: events already seen are skipped. Tracks which app is in front (fg) and
+     * returns the packages that just came to the foreground (type 1) in this batch, in order.
+     */
+    class Watcher(start: Long) {
+        var fg: String? = null; private set
+        var from: Long = start; private set
+        private val atFrom = HashSet<String>()
+
+        fun feed(events: List<Ev>): List<String> {
+            val opened = ArrayList<String>()
+            var top = from
+            val seen = HashSet<String>()
+            for (e in events) {
+                val key = "${e.pkg}|${e.type}"
+                if (e.t < from || (e.t == from && key in atFrom)) continue
+                when (e.type) {
+                    1 -> { fg = e.pkg; opened.add(e.pkg) }
+                    2 -> if (fg == e.pkg) fg = null
+                    16 -> fg = null
+                }
+                if (e.t > top) { top = e.t; seen.clear() }
+                if (e.t == top) seen.add(key)
+            }
+            if (top > from) { from = top; atFrom.clear() }
+            atFrom.addAll(seen)
+            return opened
+        }
+    }
+
+    // ---- streak ---------------------------------------------------------------
+
+    /**
+     * A day counts if it has at least one logged session. Today may still be open: an unfinished
+     * today doesn't break the chain. Frozen (restored) days bridge the chain like a Duolingo
+     * freeze but never add to the count: 4 real days + 1 frozen = a 4 day streak, not 5.
+     */
+    fun streak(real: Set<java.time.LocalDate>, frozen: Set<java.time.LocalDate>, today: java.time.LocalDate): Int {
+        var day = today
+        if (day !in real && day !in frozen) day = day.minusDays(1)
+        var n = 0
+        while (day in real || day in frozen) {
+            if (day in real) n++
+            day = day.minusDays(1)
+        }
+        return n
+    }
+
+    /** Last seven days, oldest first, today last. */
+    fun week(have: Set<java.time.LocalDate>, today: java.time.LocalDate): List<Boolean> =
+        (6 downTo 0).map { today.minusDays(it.toLong()) in have }
+
+    const val RESTORES_PER_MONTH = 4
+
+    /** Restores left this calendar month; each restored day spends one, counted in the month it is used. */
+    fun restoresLeft(usedOn: List<java.time.LocalDate>, today: java.time.LocalDate): Int =
+        (RESTORES_PER_MONTH - usedOn.count { it.year == today.year && it.month == today.month }).coerceAtLeast(0)
+
+    /**
+     * The missed days a restore would fill: the consecutive gap ending yesterday, but only when
+     * there is a real streak on the other side of it (within 31 days). Empty when yesterday was
+     * done (streak alive) or there is nothing to reconnect to.
+     */
+    fun restoreGap(have: Set<java.time.LocalDate>, today: java.time.LocalDate): List<java.time.LocalDate> {
+        var day = today.minusDays(1)
+        if (day in have) return emptyList()
+        val gap = ArrayList<java.time.LocalDate>()
+        while (day !in have && gap.size < 31) { gap.add(day); day = day.minusDays(1) }
+        return if (day in have) gap else emptyList()
+    }
+
+    // ---- sleep ------------------------------------------------------------------
+
+    const val SLEEP_GRACE_MS = 10 * 60_000L        // no prompt right after starting: he's putting the phone down
+    const val SLEEP_ACTIVE_MS = 90_000L            // screen on + unlocked this long = probably awake
+    const val SLEEP_PROMPT_COOLDOWN_MS = 30 * 60_000L
+    const val SLEEP_MAX_MS = 16 * 60 * 60_000L     // forgotten tracking auto-stops here
+
+    /**
+     * Should we ask "are you awake?" — sleep tracking is on, past the grace period, the phone
+     * has been actively used (screen on, unlocked) for [SLEEP_ACTIVE_MS] straight, and the
+     * last prompt was at least a cooldown ago. [activeSince] is when the current stretch of
+     * activity began, 0 when the phone is idle.
+     */
+    fun awakePromptDue(sleepStart: Long, now: Long, activeSince: Long, lastPromptAt: Long): Boolean =
+        sleepStart > 0 && now - sleepStart >= SLEEP_GRACE_MS &&
+            activeSince > 0 && now - activeSince >= SLEEP_ACTIVE_MS &&
+            now - lastPromptAt >= SLEEP_PROMPT_COOLDOWN_MS
+
+    fun sleepTooLong(sleepStart: Long, now: Long): Boolean =
+        sleepStart > 0 && now - sleepStart >= SLEEP_MAX_MS
+
+    /** Nothing logged by 18:00 counts as "at risk". */
+    fun streakState(doneToday: Boolean, hour: Int): StreakState = when {
+        doneToday -> StreakState.DONE
+        hour >= 18 -> StreakState.AT_RISK
+        else -> StreakState.PENDING
+    }
+
+    // ---- apps screen ---------------------------------------------------------
+
+    /** The usual time-sinks (including common regional/lite variants). Matched against what is installed. */
+    val USUAL_SUSPECTS: Set<String> = setOf(
+        "com.instagram.android", "com.instagram.lite",
+        "com.zhiliaoapp.musically", "com.ss.android.ugc.trill",             // TikTok
+        "com.twitter.android", "com.twitter.android.lite",                  // X
+        "com.facebook.katana", "com.facebook.lite",
+        "com.google.android.youtube",
+        "com.snapchat.android",
+        "com.reddit.frontpage",
+        "com.whatsapp", "com.whatsapp.w4b",
+        "org.telegram.messenger", "org.telegram.messenger.web",
+        "com.facebook.orca", "com.facebook.mlite",                          // Messenger
+        "com.pinterest",
+        "com.netflix.mediaclient",
+        "tv.twitch.android.app",
+        "com.discord",
+    )
+
+    /** Usual suspects that are installed and not selected yet. Always additive: never touches the current selection. */
+    fun suspectsToAdd(installed: Collection<String>, blocked: Set<String>): Set<String> =
+        installed.filterTo(HashSet()) { it in USUAL_SUSPECTS && it !in blocked }
+
+    /**
+     * Selected apps first (A-Z, so the group doesn't shuffle while you tap), then everything else by today's
+     * usage, most used first (A-Z as the tie-break). The search filter applies before grouping, so selected
+     * apps also lead the search results. Pure function of its inputs: selecting an app re-groups instantly.
+     */
+    fun orderApps(apps: List<AppInfo>, blocked: Set<String>, usage: Map<String, Long>, query: String): List<AppInfo> {
+        val q = query.trim()
+        val shown = if (q.isEmpty()) apps else apps.filter { it.label.contains(q, ignoreCase = true) }
+        val (sel, rest) = shown.partition { it.pkg in blocked }
+        return sel.sortedBy { it.label.lowercase() } +
+            rest.sortedWith(compareByDescending<AppInfo> { usage[it.pkg] ?: 0L }.thenBy { it.label.lowercase() })
+    }
+
+    const val HEAVY_MS = 3_600_000L
+    fun usageLine(ms: Long): String = if (ms <= 0) "not opened today" else "${dur(ms)} today"
+    fun isHeavy(ms: Long): Boolean = ms >= HEAVY_MS
+
+    // ---- formatting --------------------------------------------------------
+
+    fun clock(ms: Long): String {
+        val s = (ms / 1000).coerceAtLeast(0)
+        val h = s / 3600; val m = (s % 3600) / 60; val sec = s % 60
+        return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%02d:%02d".format(m, sec)
+    }
+
+    fun dur(ms: Long): String {
+        val m = (ms / 60_000).coerceAtLeast(0)
+        return when {
+            m >= 60 -> "%dh %02dm".format(m / 60, m % 60)
+            ms in 1..59_999 -> "<1m"
+            else -> "${m}m"
+        }
+    }
+}

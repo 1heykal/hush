@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/w_root" android:layout_width="match_parent" android:layout_height="match_parent" android:background="@drawable/w_bg" android:padding="14dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="horizontal">
+        <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:orientation="vertical">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
+                <TextView android:id="@+id/w_tag" android:layout_width="wrap_content" android:layout_height="wrap_content" android:background="@drawable/w_pill"
+                    android:paddingLeft="9dp" android:paddingRight="9dp" android:paddingTop="3dp" android:paddingBottom="3dp"
+                    android:text="READY" android:textColor="@color/w_accent" android:textSize="10sp" android:textStyle="bold" android:letterSpacing="0.14" />
+                <FrameLayout android:layout_width="0dp" android:layout_height="0dp" android:layout_weight="1" />
+                <ImageView android:id="@+id/w_art" android:layout_width="34dp" android:layout_height="28dp" android:scaleType="fitCenter" android:src="@drawable/w_art_sprout" />
+            </LinearLayout>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:gravity="center_vertical" android:orientation="vertical">
+                <TextView android:id="@+id/w_time" android:layout_width="match_parent" android:layout_height="wrap_content" android:fontFamily="serif" android:includeFontPadding="false"
+                    android:autoSizeTextType="uniform" android:autoSizeMinTextSize="18sp" android:autoSizeMaxTextSize="40sp" android:autoSizeStepGranularity="1sp" android:maxLines="1" android:text="30:00" android:textColor="@color/w_ink" android:textSize="40sp" android:textStyle="bold" />
+                <TextView android:id="@+id/w_title" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="2dp"
+                    android:ellipsize="end" android:maxLines="1" android:text="Deep work" android:textColor="@color/w_muted" android:textSize="12sp" />
+            </LinearLayout>
+        </LinearLayout>
+        <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:layout_marginLeft="14dp" android:orientation="vertical">
+            <LinearLayout android:id="@+id/w_chips" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:gravity="center_vertical" android:orientation="vertical">
+                <TextView android:id="@+id/w_chip1" android:layout_width="match_parent" android:layout_height="32dp" android:layout_marginBottom="6dp" android:background="@drawable/w_chip_bg" android:gravity="center"
+                    android:ellipsize="end" android:paddingLeft="10dp" android:paddingRight="10dp" android:singleLine="true" android:text="Task" android:textColor="@color/w_ink" android:textSize="12sp" android:textStyle="bold" android:visibility="gone" />
+                <TextView android:id="@+id/w_chip2" android:layout_width="match_parent" android:layout_height="32dp" android:background="@drawable/w_chip_bg" android:gravity="center"
+                    android:ellipsize="end" android:paddingLeft="10dp" android:paddingRight="10dp" android:singleLine="true" android:text="Task" android:textColor="@color/w_ink" android:textSize="12sp" android:textStyle="bold" android:visibility="gone" />
+            </LinearLayout>
+            <TextView android:id="@+id/w_btn1" android:layout_width="match_parent" android:layout_height="46dp" android:background="@drawable/w_btn_accent" android:gravity="center"
+                android:paddingBottom="3dp" android:text="Start" android:textColor="@color/w_on_accent" android:textSize="15sp" android:textStyle="bold" android:singleLine="true" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

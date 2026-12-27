@@ -1,0 +1,221 @@
+package dev.heykal.hush
+
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.time.LocalDate
+import java.util.UUID
+import java.util.concurrent.Executors
+
+data class Task(val id: String, val title: String, val focusMin: Int, val breakMin: Int, val updatedAt: Long)
+data class Prefs(
+    val theme: Int = 0,                 // 0 system, 1 light, 2 dark
+    val focusTone: String = "glass",
+    val breakTone: String = "chime",
+    val defaultFocus: Int = 30,
+    val defaultBreak: Int = 5,
+    val graphMode: Int = 0,             // week graph: 0 grouped bars, 1 lines
+    val graphRange: Int = 0,            // 0 last 7 days, 1 last 30 days
+    val draftOpen: Boolean = false,     // Today setup survives tab switches, started or not
+    val draftMinutes: Int = 0,          // 0 = not set yet, use defaultFocus
+    val draftBreak: Int = -1,           // -1 = not set yet, use defaultBreak
+    val draftTaskId: String? = null,
+)
+data class SavedItem(val kind: String, val title: String, val why: String, val url: String, val at: Long)
+data class DayStat(val screenMs: Long, val top: Map<String, Long>)
+data class SleepLog(val start: Long, val end: Long) {
+    val ms: Long get() = (end - start).coerceAtLeast(0)
+}
+
+data class Data(
+    val accountId: String? = null,      // null = local only. Set when sign-in is added.
+    val deviceId: String,
+    val prefs: Prefs = Prefs(),
+    val blocked: Set<String> = emptySet(),
+    val tasks: List<Task> = emptyList(),
+    val sessions: List<SessionLog> = emptyList(),
+    val days: Map<String, DayStat> = emptyMap(),
+    val blocksByDay: Map<String, Int> = emptyMap(),
+    val active: Active? = null,
+    val restoredDays: Set<String> = emptySet(),   // missed days filled by a streak restore; count for the streak
+    val restoreUsedOn: List<String> = emptyList(), // one entry per restored day, dated when spent (4/month quota)
+    val sleeps: List<SleepLog> = emptyList(),
+    val sleepStart: Long = 0,           // running sleep tracking since this epoch ms, 0 = not tracking
+    val sleepPromptAt: Long = 0,        // last "are you awake?" prompt, for the 30 min cooldown
+    val saved: List<SavedItem> = emptyList(),  // bookmarks: read-later, untouched by suggestions file changes
+)
+
+/** Sleep counts toward the morning you wake up on: last night shows on today. */
+fun Data.sleepMsOn(date: LocalDate): Long {
+    val zone = java.time.ZoneId.systemDefault()
+    return sleeps.filter { java.time.Instant.ofEpochMilli(it.end).atZone(zone).toLocalDate() == date }.sumOf { it.ms }
+}
+
+/** Real session days: these are the only days that add to the streak count. */
+fun Data.sessionDays(): Set<LocalDate> {
+    val zone = java.time.ZoneId.systemDefault()
+    return sessions.mapTo(HashSet()) { java.time.Instant.ofEpochMilli(it.start).atZone(zone).toLocalDate() }
+}
+
+/** Frozen days from streak restores: they bridge the chain but never count. */
+fun Data.frozenDays(): Set<LocalDate> =
+    restoredDays.mapNotNullTo(HashSet()) { runCatching { LocalDate.parse(it) }.getOrNull() }
+
+/** Real + frozen, for finding the missed gap a restore would fill. */
+fun Data.streakDays(): Set<LocalDate> = sessionDays() + frozenDays()
+
+fun today(): String = LocalDate.now().toString()
+
+object Codec {
+    const val SCHEMA = 1
+
+    fun fresh() = Data(
+        deviceId = UUID.randomUUID().toString(),
+        tasks = listOf(
+            Task(UUID.randomUUID().toString(), "Deep work", 50, 10, System.currentTimeMillis()),
+            Task(UUID.randomUUID().toString(), "Quick focus", 25, 5, System.currentTimeMillis()),
+        ),
+    )
+
+    fun toJson(d: Data, withActive: Boolean): JSONObject {
+        val o = JSONObject()
+        o.put("schema", SCHEMA)
+        o.put("app", "hush")
+        o.put("exportedAt", System.currentTimeMillis())
+        o.put("account", d.accountId?.let { JSONObject().put("id", it) } ?: JSONObject.NULL)
+        o.put("deviceId", d.deviceId)
+        o.put("prefs", JSONObject()
+            .put("theme", d.prefs.theme).put("focusTone", d.prefs.focusTone).put("breakTone", d.prefs.breakTone)
+            .put("defaultFocus", d.prefs.defaultFocus).put("defaultBreak", d.prefs.defaultBreak)
+            .put("graphMode", d.prefs.graphMode).put("graphRange", d.prefs.graphRange)
+            .put("draftOpen", d.prefs.draftOpen).put("draftMinutes", d.prefs.draftMinutes)
+            .put("draftBreak", d.prefs.draftBreak).put("draftTaskId", d.prefs.draftTaskId ?: JSONObject.NULL))
+        o.put("blocked", JSONArray(d.blocked.toList()))
+        o.put("tasks", JSONArray().also { a -> d.tasks.forEach { a.put(JSONObject()
+            .put("id", it.id).put("title", it.title).put("focusMin", it.focusMin)
+            .put("breakMin", it.breakMin).put("updatedAt", it.updatedAt)) } })
+        o.put("sessions", JSONArray().also { a -> d.sessions.forEach { a.put(JSONObject()
+            .put("id", it.id).put("title", it.title).put("start", it.start).put("end", it.end)
+            .put("focusMs", it.focusMs).put("overtimeMs", it.overtimeMs).put("breakMs", it.breakMs)
+            .put("blocks", it.blocks).put("open", it.open)) } })
+        o.put("days", JSONObject().also { m -> d.days.forEach { (k, v) -> m.put(k, JSONObject()
+            .put("screenMs", v.screenMs)
+            .put("top", JSONObject().also { t -> v.top.forEach { (p, ms) -> t.put(p, ms) } })) } })
+        o.put("blocksByDay", JSONObject().also { m -> d.blocksByDay.forEach { (k, v) -> m.put(k, v) } })
+        o.put("restoredDays", JSONArray(d.restoredDays.toList()))
+        o.put("restoreUsedOn", JSONArray(d.restoreUsedOn))
+        o.put("sleeps", JSONArray().also { a -> d.sleeps.forEach { a.put(JSONObject().put("start", it.start).put("end", it.end)) } })
+        o.put("sleepStart", d.sleepStart).put("sleepPromptAt", d.sleepPromptAt)
+        o.put("saved", JSONArray().also { a -> d.saved.forEach { a.put(JSONObject()
+            .put("kind", it.kind).put("title", it.title).put("why", it.why).put("url", it.url).put("at", it.at)) } })
+        if (withActive && d.active != null) {
+            val a = d.active
+            o.put("active", JSONObject()
+                .put("phase", a.phase.name).put("taskId", a.taskId ?: JSONObject.NULL).put("title", a.title)
+                .put("startedAt", a.startedAt).put("phaseStart", a.phaseStart).put("phaseMs", a.phaseMs)
+                .put("breakMin", a.breakMin).put("focusMs", a.focusMs).put("overtimeMs", a.overtimeMs)
+                .put("blocks", a.blocks).put("focusMin", a.focusMin).put("earlyBreak", a.earlyBreak)
+                .put("breakMs", a.breakMs))
+        }
+        return o
+    }
+
+    private inline fun JSONArray?.each(f: (JSONObject) -> Unit) {
+        if (this == null) return
+        for (i in 0 until length()) optJSONObject(i)?.let(f)
+    }
+
+    fun fromJson(o: JSONObject, fallbackDevice: String = UUID.randomUUID().toString()): Data {
+        val p = o.optJSONObject("prefs")
+        val d0 = Prefs()
+        val prefs = if (p == null) d0 else Prefs(
+            p.optInt("theme", d0.theme), p.optString("focusTone", d0.focusTone), p.optString("breakTone", d0.breakTone),
+            p.optInt("defaultFocus", d0.defaultFocus), p.optInt("defaultBreak", d0.defaultBreak),
+            p.optInt("graphMode", d0.graphMode), p.optInt("graphRange", d0.graphRange),
+            p.optBoolean("draftOpen", d0.draftOpen), p.optInt("draftMinutes", d0.draftMinutes),
+            p.optInt("draftBreak", d0.draftBreak),
+            if (p.isNull("draftTaskId")) null else p.optString("draftTaskId").ifBlank { null },
+        )
+        val blocked = HashSet<String>()
+        o.optJSONArray("blocked")?.let { a -> for (i in 0 until a.length()) blocked.add(a.getString(i)) }
+        val tasks = ArrayList<Task>()
+        o.optJSONArray("tasks").each { tasks.add(Task(it.getString("id"), it.getString("title"), it.optInt("focusMin", 30), it.optInt("breakMin", 5), it.optLong("updatedAt"))) }
+        val sessions = ArrayList<SessionLog>()
+        o.optJSONArray("sessions").each { sessions.add(SessionLog(it.getString("id"), it.optString("title"), it.optLong("start"), it.optLong("end"), it.optLong("focusMs"), it.optLong("overtimeMs"), it.optLong("breakMs"), it.optInt("blocks"), it.optBoolean("open"))) }
+        val days = HashMap<String, DayStat>()
+        o.optJSONObject("days")?.let { m -> m.keys().forEach { k ->
+            val v = m.getJSONObject(k)
+            val top = HashMap<String, Long>()
+            v.optJSONObject("top")?.let { t -> t.keys().forEach { pk -> top[pk] = t.optLong(pk) } }
+            days[k] = DayStat(v.optLong("screenMs"), top)
+        } }
+        val bbd = HashMap<String, Int>()
+        o.optJSONObject("blocksByDay")?.let { m -> m.keys().forEach { k -> bbd[k] = m.optInt(k) } }
+        val active = o.optJSONObject("active")?.let {
+            Active(Phase.valueOf(it.getString("phase")), if (it.isNull("taskId")) null else it.getString("taskId"),
+                it.optString("title"), it.getLong("startedAt"), it.getLong("phaseStart"), it.getLong("phaseMs"),
+                it.optInt("breakMin"), it.optLong("focusMs"), it.optLong("overtimeMs"), it.optInt("blocks"),
+                it.optInt("focusMin"), it.optBoolean("earlyBreak"), it.optLong("breakMs"))
+        }
+        val restored = HashSet<String>()
+        o.optJSONArray("restoredDays")?.let { a -> for (i in 0 until a.length()) restored.add(a.getString(i)) }
+        val restoreUsed = ArrayList<String>()
+        o.optJSONArray("restoreUsedOn")?.let { a -> for (i in 0 until a.length()) restoreUsed.add(a.getString(i)) }
+        val acc = o.optJSONObject("account")?.optString("id")
+        val sleeps = ArrayList<SleepLog>()
+        o.optJSONArray("sleeps")?.let { a ->
+            for (i in 0 until a.length()) a.getJSONObject(i).let { sleeps.add(SleepLog(it.getLong("start"), it.getLong("end"))) }
+        }
+        val saved = ArrayList<SavedItem>()
+        o.optJSONArray("saved").each { saved.add(SavedItem(it.optString("kind"), it.optString("title"), it.optString("why"), it.optString("url"), it.optLong("at"))) }
+        return Data(
+            acc, o.optString("deviceId", fallbackDevice), prefs, blocked, tasks, sessions, days, bbd, active,
+            restored, restoreUsed, sleeps, o.optLong("sleepStart", 0), o.optLong("sleepPromptAt", 0), saved,
+        )
+    }
+}
+
+object Store {
+    private lateinit var file: File
+    private val io = Executors.newSingleThreadExecutor()
+    private val _data = MutableStateFlow(Data(deviceId = ""))
+    val data: StateFlow<Data> = _data
+
+    fun init(ctx: Context) {
+        file = File(ctx.filesDir, "hush.json")
+        val loaded = runCatching { Codec.fromJson(JSONObject(file.readText())) }.getOrNull()
+        _data.value = loaded ?: Codec.fresh()
+        if (loaded == null) persist(_data.value)
+    }
+
+    @Synchronized
+    fun update(f: (Data) -> Data) {
+        val n = f(_data.value)
+        _data.value = n
+        persist(n)
+    }
+
+    private fun persist(d: Data) {
+        val s = Codec.toJson(d, true).toString()
+        io.execute {
+            runCatching {
+                val tmp = File(file.path + ".tmp")
+                tmp.writeText(s)
+                tmp.renameTo(file)
+            }
+        }
+    }
+
+    fun exportText(): String = Codec.toJson(_data.value, false).toString(2)
+
+    /** Full restore: replaces everything except this device's id and any running session. */
+    fun importText(text: String): Boolean {
+        val parsed = runCatching { Codec.fromJson(JSONObject(text)) }.getOrNull() ?: return false
+        if (parsed.tasks.isEmpty() && parsed.sessions.isEmpty() && parsed.blocked.isEmpty() && parsed.days.isEmpty()) return false
+        update { cur -> parsed.copy(deviceId = cur.deviceId, active = cur.active) }
+        return true
+    }
+}

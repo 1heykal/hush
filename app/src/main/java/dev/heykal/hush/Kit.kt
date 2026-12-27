@@ -1,0 +1,463 @@
+package dev.heykal.hush
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+
+// ---------- doodles (hand-drawn art, defined once in tools/art.py) ----------
+
+@Composable
+fun Doodle(art: ArtDef, modifier: Modifier = Modifier) {
+    val c = H.c
+    val paths = remember(art) { art.inks.map { PathParser().parsePathString(it.d).toPath() } }
+    Canvas(modifier) {
+        val s = minOf(size.width / art.w, size.height / art.h)
+        val dx = (size.width - art.w * s) / 2f
+        val dy = (size.height - art.h * s) / 2f
+        withTransform({ translate(dx, dy); scale(s, s, Offset.Zero) }) {
+            art.inks.forEachIndexed { i, k ->
+                if (k.fill >= 0) drawPath(paths[i], c.fill(k.fill))
+                drawPath(paths[i], c.stroke(k.stroke), style = Stroke(k.w, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+        }
+    }
+}
+
+// ---------- line icons (24x24 grid, one stroke weight) ----------
+
+enum class G(val d: String) {
+    Sun("M12,8 a4,4 0 1,0 0.01,0 z M12,2.5 v2 M12,19.5 v2 M2.5,12 h2 M19.5,12 h2 M5.3,5.3 l1.4,1.4 M17.3,17.3 l1.4,1.4 M5.3,18.7 l1.4,-1.4 M17.3,6.7 l1.4,-1.4"),
+    Moon("M20,14.5 A8.5,8.5 0 1,1 9.5,4 A6.8,6.8 0 0,0 20,14.5 z"),
+    Check("M5,12.5 l4.5,4.5 L19,7.5"),
+    Focus("M12,3.5 a8.5,8.5 0 1,0 0.01,0 z M12,8.5 a3.5,3.5 0 1,0 0.01,0 z"),
+    Tasks("M10,6 h10 M10,12 h10 M10,18 h10 M4,6 l1.5,1.5 L8,4.5 M4,12 l1.5,1.5 L8,10.5 M4.5,18 h2.5"),
+    Apps("M4,4 h6 v6 h-6 z M14,4 h6 v6 h-6 z M4,14 h6 v6 h-6 z M14,14 h6 v6 h-6 z"),
+    Bars("M5,20 V12 M12,20 V5 M19,20 V9"),
+    Sliders("M4,7 h9 M17,7 h3 M4,17 h3 M11,17 h9 M15,4.5 v5 M9,14.5 v5"),
+    Back("M15,5 L8,12 l7,7"),
+    Next("M9,5 L16,12 l-7,7"),
+    Plus("M12,5 v14 M5,12 h14"),
+    Minus("M5,12 h14"),
+    Search("M10.5,4 a6.5,6.5 0 1,0 0.01,0 z M15.5,15.5 L20,20"),
+    Trash("M5,7 h14 M9,7 V4.5 h6 V7 M7,7 l1,13 h8 l1,-13"),
+    Download("M12,4 v11 M7,10.5 l5,5 5,-5 M5,20 h14"),
+    Upload("M12,16 V5 M7,9.5 l5,-5 5,5 M5,20 h14"),
+    Play("M8,5 L19,12 L8,19 Z"),
+    Snow("M12,3 V21 M4.2,7.5 L19.8,16.5 M19.8,7.5 L4.2,16.5 M12,3 l-2,2.4 M12,3 l2,2.4 M12,21 l-2,-2.4 M12,21 l2,-2.4"),
+    Line("M3.5,17.5 L8.5,10.5 L12.5,14 L20.5,4.5 M15.5,4.5 h5 v5"),
+    Lock("M6,11 h12 v9 h-12 z M8.5,11 V8 a3.5,3.5 0 0 1 7,0 v3"),
+    Bell("M6,17 h12 l-1.5,-2 V10.5 a4.5,4.5 0 0 0 -9,0 V15 z M10.5,20 h3"),
+    Bookmark("M7,4 h10 v16 l-5,-3.5 L7,20 z"),
+}
+
+@Composable
+fun Glyph(g: G, modifier: Modifier = Modifier, color: Color = H.c.ink, size: Dp = 24.dp, weight: Float = 1.8f, filled: Boolean = false) {
+    val path = remember(g) { PathParser().parsePathString(g.d).toPath() }
+    Canvas(modifier.size(size)) {
+        val s = this.size.minDimension / 24f
+        withTransform({ scale(s, s, Offset.Zero) }) {
+            if (filled) drawPath(path, color) else drawPath(path, color, style = Stroke(weight, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+    }
+}
+
+// ---------- building blocks ----------
+
+enum class Kind { Primary, Soft, Ghost, Danger }
+
+/** Wild theme shapes: sharp corners, thick ink borders, hard offset shadows. */
+val Pal.cardShape: Shape get() = if (wild) RectangleShape else RoundedCornerShape(24.dp)
+val Pal.pillShape: Shape get() = if (wild) RectangleShape else CircleShape
+val Pal.borderW: Dp get() = if (wild) 2.5.dp else 1.dp
+
+@Composable
+fun HButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, kind: Kind = Kind.Primary, enabled: Boolean = true) {
+    val c = H.c
+    val bg: Color; val fg: Color; val bd: Color
+    when (kind) {
+        Kind.Primary -> { bg = c.accent; fg = c.onAccent; bd = Color.Transparent }
+        Kind.Soft -> { bg = c.accentSoft; fg = c.accent; bd = Color.Transparent }
+        Kind.Ghost -> { bg = Color.Transparent; fg = c.ink; bd = c.line }
+        Kind.Danger -> { bg = c.claySoft; fg = c.clay; bd = Color.Transparent }
+    }
+    Box(modifier) {
+        if (c.wild) Box(Modifier.matchParentSize().offset(5.dp, 5.dp).background(c.ink))
+        Box(
+            Modifier.fillMaxWidth().height(52.dp).clip(c.pillShape).background(if (enabled) bg else c.line)
+                .border(c.borderW, if (c.wild) c.ink else bd, c.pillShape).clickable(enabled = enabled, onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                if (c.wild) text.uppercase() else text,
+                style = if (c.wild) T.button.copy(fontWeight = FontWeight.Black) else T.button,
+                color = if (enabled) fg else c.muted,
+            )
+        }
+    }
+}
+
+/** Press and hold to confirm: the friction that keeps "end early" a decision, not a reflex. */
+@Composable
+fun HoldButton(text: String, onDone: () -> Unit, modifier: Modifier = Modifier, holdMs: Int = 1500) {
+    val c = H.c
+    val scope = rememberCoroutineScope()
+    val p = remember { Animatable(0f) }
+    val shape = c.pillShape
+    Box(
+        modifier.height(52.dp).clip(shape).background(c.surface).border(c.borderW, if (c.wild) c.ink else c.line, shape)
+            .pointerInput(Unit) {
+                detectTapGestures(onPress = {
+                    val job = scope.launch { p.animateTo(1f, tween(holdMs, easing = LinearEasing)); onDone() }
+                    tryAwaitRelease()
+                    job.cancel()
+                    scope.launch { p.snapTo(0f) }
+                })
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(Modifier.fillMaxHeight().fillMaxWidth(p.value).background(c.claySoft))
+        Text(if (p.value > 0f) "Keep holding..." else text, style = T.button, color = c.clay, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+fun HCard(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, tint: Color? = null, content: @Composable ColumnScope.() -> Unit) {
+    val c = H.c
+    val shape = c.cardShape
+    Box(modifier.fillMaxWidth()) {
+        if (c.wild) Box(Modifier.matchParentSize().offset(6.dp, 6.dp).background(c.ink))
+        Column(
+            Modifier.fillMaxWidth().clip(shape).background(tint ?: c.surface)
+                .border(c.borderW, if (c.wild) c.ink else c.line, shape)
+                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(18.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
+fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
+    val c = H.c
+    Box(
+        Modifier.clip(c.pillShape)
+            .background(if (selected) (if (c.wild) c.accent else c.accentSoft) else Color.Transparent)
+            .border(c.borderW, if (c.wild) c.ink else if (selected) c.accent else c.line, c.pillShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text, style = if (c.wild) T.small.copy(fontWeight = FontWeight.Bold) else T.small,
+            color = if (selected) (if (c.wild) c.onAccent else c.accent) else c.ink,
+        )
+    }
+}
+
+@Composable
+fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+    val c = H.c
+    Row(Modifier.fillMaxWidth().clip(c.pillShape).background(c.bg).border(c.borderW, if (c.wild) c.ink else c.line, c.pillShape).padding(4.dp)) {
+        options.forEachIndexed { i, o ->
+            Box(
+                Modifier.weight(1f).clip(c.pillShape).background(if (i == selected) c.accent else Color.Transparent)
+                    .clickable { onSelect(i) }.padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) { Text(o, style = T.small, color = if (i == selected) c.onAccent else c.ink) }
+        }
+    }
+}
+
+@Composable
+fun IconBtn(g: G, onClick: () -> Unit, tint: Color = H.c.ink) {
+    val c = H.c
+    Box(Modifier.size(44.dp).clip(c.pillShape).background(if (c.wild) c.surface else Color.Transparent).border(c.borderW, if (c.wild) c.ink else c.line, c.pillShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Glyph(g, color = tint, size = 22.dp)
+    }
+}
+
+/**
+ * +/- moves in steps of 5 for speed; tapping the number opens a keypad so any exact
+ * value in [min, max] can be typed (33 min focus, 7 min break, ...).
+ */
+@Composable
+fun Stepper(value: Int, unit: String, onChange: (Int) -> Unit, min: Int, max: Int, step: Int = 5) {
+    val c = H.c
+    var typing by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        IconBtn(G.Minus, { onChange((value - step).coerceAtLeast(min)) })
+        Box(
+            Modifier.widthIn(min = 84.dp).clip(RoundedCornerShape(14.dp)).background(c.accentSoft)
+                .clickable { typing = true }.padding(horizontal = 10.dp, vertical = 9.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text("$value $unit", style = T.h, color = c.ink, textAlign = TextAlign.Center, maxLines = 1)
+        }
+        IconBtn(G.Plus, { onChange((value + step).coerceAtMost(max)) })
+    }
+    if (typing) {
+        var text by remember(value) { mutableStateOf(value.toString()) }
+        val parsed = text.toIntOrNull()
+        AlertDialog(
+            onDismissRequest = { typing = false }, containerColor = c.surface, titleContentColor = c.ink, textContentColor = c.muted,
+            title = { Text("Set minutes", style = T.title) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        text, { text = it.filter { ch -> ch.isDigit() }.take(3) }, singleLine = true,
+                        label = { Text("Minutes") }, suffix = { Text(unit) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text("Anything from $min to $max.", style = T.small, color = c.muted)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { parsed?.let { onChange(it.coerceIn(min, max)) }; typing = false },
+                    enabled = parsed != null,
+                ) { Text("Set", color = c.accent) }
+            },
+            dismissButton = { TextButton(onClick = { typing = false }) { Text("Cancel", color = c.muted) } },
+        )
+    }
+}
+
+@Composable
+fun Header(title: String, sub: String? = null, back: (() -> Unit)? = null, trailing: @Composable RowScope.() -> Unit = {}) {
+    val c = H.c
+    Column {
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (back != null) { IconBtn(G.Back, back); Spacer(Modifier.width(12.dp)) }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (c.wild) title.uppercase() else title,
+                    style = if (c.wild) T.display.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif, fontWeight = FontWeight.Black) else T.display,
+                    color = c.ink,
+                )
+                if (sub != null) Text(if (c.wild) sub.uppercase() else sub, style = T.small, color = c.muted)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), content = trailing)
+        }
+        if (c.wild) {
+            Box(Modifier.fillMaxWidth().background(c.ink).padding(vertical = 5.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    "FOCUS  \u2605  BLOCK  \u2605  BREATHE  \u2605  FOCUS  \u2605  BLOCK",
+                    style = T.label.copy(fontWeight = FontWeight.Black), color = c.sun, maxLines = 1,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+    }
+}
+
+@Composable
+fun Ring(progress: Float, size: Dp, color: Color, track: Color, stroke: Dp = 10.dp) {
+    Canvas(Modifier.size(size)) {
+        val w = stroke.toPx()
+        val inset = w / 2
+        val sz = Size(this.size.width - w, this.size.height - w)
+        drawArc(track, 0f, 360f, false, Offset(inset, inset), sz, style = Stroke(w, cap = StrokeCap.Round))
+        if (progress > 0.002f) drawArc(color, -90f, 360f * progress.coerceIn(0f, 1f), false, Offset(inset, inset), sz, style = Stroke(w, cap = StrokeCap.Round))
+    }
+}
+
+/**
+ * One week graph for screen time, focused time and sleep together, two modes:
+ * grouped bars side by side per day, or three lines over a grid (the chart-emoji look).
+ * Horizontal gridlines with an hours axis on the right, Digital-Wellbeing style.
+ * All three times are labelled on every column: screen in accent, focused in moss,
+ * sleep in indigo ("4h36" / "1h42" / "7h05"). A frozen day shows a snowflake and ice
+ * instead of a focused value: it was never filled with data and does not count.
+ * Values are milliseconds.
+ */
+@Composable
+fun WeekGraph(screenMs: List<Long>, focusMs: List<Long>, sleepMs: List<Long>, labels: List<String>, hi: Int, lines: Boolean, frozen: Set<Int> = emptySet(), height: Dp = 110.dp) {
+    val c = H.c
+    val dataMax = (screenMs + focusMs + sleepMs).maxOrNull() ?: 1L
+    // Nice axis: 4 intervals of 1/2/3/4/6 hours, top just above the tallest value.
+    val stepH = listOf(1, 2, 3, 4, 6, 8).firstOrNull { it * 4 * 3_600_000L >= dataMax } ?: 12
+    val max = (stepH * 4 * 3_600_000L).toFloat()
+    val axisW = 34.dp
+    fun compact(ms: Long): String {
+        val mins = (ms / 60_000).toInt()
+        return when {
+            mins >= 60 -> "${mins / 60}h%02d".format(mins % 60)
+            ms > 0 && mins == 0 -> "<1m"
+            else -> "${mins}m"
+        }
+    }
+    // Value labels, fixed height so the plot baseline never moves.
+    Row(Modifier.fillMaxWidth().padding(end = axisW), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        screenMs.forEachIndexed { i, screen ->
+            Column(Modifier.weight(1f).height(52.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom) {
+                Text(compact(screen), style = T.label, color = c.accent, maxLines = 1)
+                if (i in frozen) Glyph(G.Snow, color = c.ice, size = 15.dp)
+                else Text(compact(focusMs.getOrElse(i) { 0L }), style = T.label, color = c.moss, maxLines = 1)
+                Text(compact(sleepMs.getOrElse(i) { 0L }), style = T.label, color = c.sleep, maxLines = 1)
+            }
+        }
+    }
+    Spacer(Modifier.height(4.dp))
+    Box(Modifier.fillMaxWidth().height(height)) {
+        // Gridlines + hours axis, behind both modes.
+        Canvas(Modifier.fillMaxSize()) {
+            val plotW = size.width - axisW.toPx()
+            val paint = android.graphics.Paint().apply {
+                color = c.muted.toArgb(); textSize = 11.dp.toPx(); isAntiAlias = true
+            }
+            for (g in 0..4) {
+                val gy = size.height * g / 4f
+                drawLine(c.line, Offset(0f, gy), Offset(plotW, gy), strokeWidth = 1.2f)
+                drawContext.canvas.nativeCanvas.drawText("${stepH * (4 - g)}h", plotW + 6.dp.toPx(), gy + 4.dp.toPx(), paint)
+            }
+            if (lines) {
+                val colW = plotW / screenMs.size
+                for (i in 0..screenMs.size) {
+                    drawLine(c.line, Offset(colW * i, 0f), Offset(colW * i, size.height), strokeWidth = 1.2f)
+                }
+            }
+        }
+        if (lines) {
+            Canvas(Modifier.fillMaxSize()) {
+                val plotW = size.width - axisW.toPx()
+                val colW = plotW / screenMs.size
+                fun x(i: Int) = colW * (i + 0.5f)
+                fun y(ms: Long) = size.height - (ms / max).coerceIn(0f, 1f) * size.height
+                fun series(values: List<Long>, color: Color, skip: Set<Int>) {
+                    // Segments only between neighbouring days; a skipped (frozen) day breaks the line.
+                    for (i in 0 until values.size - 1) {
+                        if (i in skip || i + 1 in skip) continue
+                        drawLine(
+                            color, Offset(x(i), y(values[i])), Offset(x(i + 1), y(values[i + 1])),
+                            strokeWidth = 3.5.dp.toPx(), cap = StrokeCap.Round,
+                        )
+                    }
+                    values.indices.filter { it !in skip }.forEach { drawCircle(color, 4.dp.toPx(), Offset(x(it), y(values[it]))) }
+                }
+                series(screenMs, c.accent, emptySet())
+                // Focused line bridges a frozen day with a dashed ice segment + snowflake marker.
+                frozen.forEach { i ->
+                    val prev = (i - 1 downTo 0).firstOrNull { it !in frozen }
+                    val next = (i + 1 until focusMs.size).firstOrNull { it !in frozen }
+                    if (prev != null && next != null) {
+                        drawLine(
+                            c.ice, Offset(x(prev), y(focusMs[prev])), Offset(x(next), y(focusMs[next])),
+                            strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(2f, 10f), 0f),
+                        )
+                        val my = (y(focusMs[prev]) + y(focusMs[next])) / 2f
+                        val r = 7.dp.toPx()
+                        listOf(Offset(0f, -r) to Offset(0f, r), Offset(-r * .87f, -r / 2) to Offset(r * .87f, r / 2),
+                            Offset(r * .87f, -r / 2) to Offset(-r * .87f, r / 2)).forEach { (a, b) ->
+                            drawLine(c.ice, Offset(x(i) + a.x, my + a.y), Offset(x(i) + b.x, my + b.y), strokeWidth = 2.2.dp.toPx(), cap = StrokeCap.Round)
+                        }
+                    }
+                }
+                series(focusMs, c.moss, frozen)
+                series(sleepMs, c.sleep, emptySet())
+            }
+        } else {
+            Row(
+                Modifier.fillMaxSize().padding(end = axisW),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                screenMs.forEachIndexed { i, screen ->
+                    val focus = focusMs.getOrElse(i) { 0L }
+                    val sleep = sleepMs.getOrElse(i) { 0L }
+                    Row(
+                        Modifier.weight(1f).fillMaxHeight(),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom,
+                    ) {
+                        Box(
+                            Modifier.weight(1f).fillMaxHeight((screen / max).coerceIn(0.02f, 1f)).clip(RoundedCornerShape(5.dp))
+                                .background(c.accent.copy(alpha = if (i == hi) 1f else 0.55f)),
+                        )
+                        if (i in frozen) {
+                            Box(
+                                Modifier.weight(1f).fillMaxHeight(0.18f).clip(RoundedCornerShape(5.dp))
+                                    .background(c.iceSoft).border(1.5.dp, c.ice, RoundedCornerShape(5.dp)),
+                            )
+                        } else {
+                            Box(
+                                Modifier.weight(1f).fillMaxHeight((focus / max).coerceIn(0.02f, 1f)).clip(RoundedCornerShape(5.dp))
+                                    .background(c.moss.copy(alpha = if (focus == 0L) 0.25f else if (i == hi) 1f else 0.8f)),
+                            )
+                        }
+                        Box(
+                            Modifier.weight(1f).fillMaxHeight((sleep / max).coerceIn(0.02f, 1f)).clip(RoundedCornerShape(5.dp))
+                                .background(c.sleep.copy(alpha = if (sleep == 0L) 0.25f else if (i == hi) 1f else 0.8f)),
+                        )
+                    }
+                }
+            }
+        }
+    }
+    Spacer(Modifier.height(6.dp))
+    Row(Modifier.fillMaxWidth().padding(end = axisW), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        labels.forEachIndexed { i, label ->
+            Text(
+                label, style = T.label, textAlign = TextAlign.Center,
+                color = if (i in frozen) c.ice else if (i == hi) c.ink else c.muted,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+/** Bars / lines mode switcher for the week graph. */
+@Composable
+fun GraphSwitch(lines: Boolean, onChange: (Boolean) -> Unit) {
+    val c = H.c
+    Row(Modifier.clip(CircleShape).border(1.dp, c.line, CircleShape).padding(3.dp)) {
+        listOf(false to G.Bars, true to G.Line).forEach { (mode, glyph) ->
+            Box(
+                Modifier.size(width = 38.dp, height = 28.dp).clip(CircleShape)
+                    .background(if (lines == mode) c.accentSoft else Color.Transparent)
+                    .clickable { onChange(mode) },
+                contentAlignment = Alignment.Center,
+            ) { Glyph(glyph, color = if (lines == mode) c.accent else c.muted, size = 18.dp) }
+        }
+    }
+}
+
+@Composable
+fun rememberNow(): State<Long> = produceState(System.currentTimeMillis()) {
+    while (true) { value = System.currentTimeMillis(); delay(1000) }
+}

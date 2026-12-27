@@ -1,0 +1,924 @@
+package dev.heykal.hush
+
+import android.content.Intent
+import android.widget.Toast
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle as DayStyle
+import java.util.Locale
+import java.util.UUID
+
+class PermState(val overlay: Boolean, val usage: Boolean, val notif: Boolean)
+class Fixes(val overlay: () -> Unit, val usage: () -> Unit, val notifications: () -> Unit, val keepAlive: () -> Unit)
+
+@Composable
+private fun switchColors() = H.c.let {
+    SwitchDefaults.colors(
+        checkedThumbColor = it.onAccent, checkedTrackColor = it.accent, checkedBorderColor = it.accent,
+        uncheckedThumbColor = it.muted, uncheckedTrackColor = it.bg, uncheckedBorderColor = it.line,
+        disabledCheckedTrackColor = it.accent.copy(alpha = 0.4f), disabledUncheckedTrackColor = it.bg,
+    )
+}
+
+// ---------------------------------------------------------------- setup
+
+@Composable
+private fun PermRow(title: String, sub: String, ok: Boolean, action: String, onFix: () -> Unit) {
+    val c = H.c
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.size(28.dp).clip(CircleShape).background(if (ok) c.mossSoft else c.claySoft),
+            contentAlignment = Alignment.Center,
+        ) { if (ok) Glyph(G.Check, color = c.moss, size = 16.dp, weight = 2.4f) else Glyph(G.Lock, color = c.clay, size = 16.dp, weight = 2.2f) }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = T.body, color = c.ink)
+            Text(sub, style = T.small, color = c.muted)
+        }
+        if (!ok || action == "Open") Chip(action, false, onFix)
+    }
+}
+
+@Composable
+fun SetupCard(p: PermState, f: Fixes, everything: Boolean = false) {
+    if (!everything && p.overlay && p.usage && p.notif) return
+    val c = H.c
+    HCard {
+        Text(if (everything) "Permissions" else "Three switches and you're set", style = T.h, color = c.ink)
+        Spacer(Modifier.height(6.dp))
+        PermRow("Block card", "Draw over other apps. Lets Hush cover a blocked app with the block card.", p.overlay, "Enable", f.overlay)
+        PermRow("Usage access", "Lets Hush notice when a blocked app opens and powers screen time. It never reads your screen.", p.usage, "Enable", f.usage)
+        PermRow("Notifications", "So the timer and end-of-focus tones can reach you.", p.notif, "Allow", f.notifications)
+        if (everything) PermRow("Keep running", "Xiaomi: Autostart on, Battery saver set to No restrictions, and allow Display pop-up windows while running in the background.", false, "Open", f.keepAlive)
+    }
+}
+
+// ---------------------------------------------------------------- today
+
+@Composable
+fun TodayScreen(perms: PermState, fix: Fixes, goTab: (Int) -> Unit, openSettings: () -> Unit) {
+    val c = H.c
+    val ctx = LocalContext.current
+    val d by Store.data.collectAsState()
+    val a = d.active
+    val dark = isDark(d.prefs.theme)
+
+    LaunchedEffect(perms.usage) { if (perms.usage) withContext(Dispatchers.IO) { runCatching { Usage.archive(ctx) } } }
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { runCatching { Folder.sync(ctx) } } }
+    val usage by produceState<Usage.Snapshot?>(null, perms.usage) {
+        if (perms.usage) while (true) {
+            value = withContext(Dispatchers.IO) { runCatching { Usage.live(ctx) }.getOrNull() }
+            delay(30_000)
+        }
+    }
+
+    // The setup is a persisted draft: toggle "until I resume" (or set minutes, pick a
+    // task), wander to another tab without starting, come back - it's as you left it.
+    var sel by rememberSaveable { mutableStateOf(d.prefs.draftTaskId) }
+    var minutes by rememberSaveable { mutableIntStateOf(if (d.prefs.draftMinutes > 0) d.prefs.draftMinutes else d.prefs.defaultFocus) }
+    var breakMinutes by rememberSaveable { mutableIntStateOf(if (d.prefs.draftBreak >= 0) d.prefs.draftBreak else d.prefs.defaultBreak) }
+    var open by rememberSaveable { mutableStateOf(d.prefs.draftOpen) }
+    fun saveDraft() = Store.update {
+        it.copy(prefs = it.prefs.copy(draftOpen = open, draftMinutes = minutes, draftBreak = breakMinutes, draftTaskId = sel))
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Header("Today", LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, d MMMM"))) {
+            IconBtn(if (dark) G.Sun else G.Moon, { Store.update { it.copy(prefs = it.prefs.copy(theme = if (dark) 1 else 2)) } })
+            IconBtn(G.Sliders, openSettings)
+        }
+        Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            SetupCard(perms, fix)
+            HCard(tint = c.accentSoft) {
+                val q = Daily.quote()
+                Text("TODAY'S QUOTE", style = T.label, color = c.muted)
+                Spacer(Modifier.height(6.dp))
+                Text("\u201C${q.text}\u201D", style = T.h, color = c.ink)
+                Spacer(Modifier.height(4.dp))
+                Text("- ${q.author}", style = T.small, color = c.muted)
+            }
+
+            if (a == null) {
+                HCard {
+                    Doodle(Art.Sprout, Modifier.fillMaxWidth().height(116.dp))
+                    Spacer(Modifier.height(8.dp))
+                    Text("Ready when you are", style = T.title, color = c.ink)
+                    Text(
+                        if (d.blocked.isEmpty()) "Pick the apps you want out of the way first." else "${d.blocked.size} apps will be blocked.",
+                        style = T.body, color = c.muted,
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Chip("Quick", sel == null) { sel = null; saveDraft() }
+                        d.tasks.forEach { t -> Chip(t.title, sel == t.id) { sel = t.id; minutes = t.focusMin; breakMinutes = t.breakMin; saveDraft() } }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (open) "No timer" else "Focus for", style = T.body, color = c.muted, modifier = Modifier.weight(1f))
+                        if (!open) Stepper(minutes, "min", { minutes = it; saveDraft() }, 1, 480)
+                    }
+                    if (!open) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (breakMinutes > 0) "Then a break of" else "No break after", style = T.body, color = c.muted, modifier = Modifier.weight(1f))
+                            Stepper(breakMinutes, "min", { breakMinutes = it; saveDraft() }, 0, 180)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text("Tap a number to type exact minutes.", style = T.small, color = c.muted)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Until I resume", style = T.body, color = c.ink)
+                            Text("Block with no end time", style = T.small, color = c.muted)
+                        }
+                        Switch(open, { open = it; saveDraft() }, colors = switchColors())
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    val label = when {
+                        !perms.overlay -> "Allow display over apps first"
+                        !perms.usage -> "Allow usage access first"
+                        d.blocked.isEmpty() -> "Choose apps to block"
+                        open -> "Block until I resume"
+                        else -> "Start $minutes min focus"
+                    }
+                    HButton(label, {
+                        when {
+                            !perms.overlay -> fix.overlay()
+                            !perms.usage -> fix.usage()
+                            d.blocked.isEmpty() -> goTab(2)
+                            else -> {
+                                if (!perms.notif) fix.notifications()
+                                val t = d.tasks.firstOrNull { it.id == sel }
+                                if (open) Engine.startOpen(ctx, t?.title ?: "Focus")
+                                else Engine.startFocus(ctx, t, t?.title ?: "Focus", minutes, breakMinutes)
+                            }
+                        }
+                    }, Modifier.fillMaxWidth())
+                }
+            } else {
+                ActiveCard(a, d.blocked.size, d.prefs.defaultBreak)
+            }
+
+            // stats
+            val tot = usage?.today?.values?.sum() ?: 0L
+            val y = usage?.yesterdaySameTime ?: 0L
+            val pct = if (y > 0) ((tot - y) * 100f / y).toInt() else 0
+            val sub = when {
+                !perms.usage -> "Allow usage access"
+                y <= 0 -> "so far today"
+                pct <= -1 -> "${-pct}% less than yesterday"
+                pct >= 1 -> "$pct% more than yesterday"
+                else -> "same as yesterday"
+            }
+            val subColor = when { !perms.usage || y <= 0 || pct == 0 -> c.muted; pct < 0 -> c.moss; else -> c.clay }
+            val t0 = Usage.dayStart(LocalDate.now())
+            val focusToday = d.sessions.filter { it.start >= t0 }.sumOf { it.focusMs + it.overtimeMs }
+            HCard(onClick = { goTab(3) }) {
+                Text("SCREEN TIME", style = T.label, color = c.muted)
+                Text(if (perms.usage) Core.dur(tot) else "-", style = T.display, color = c.ink)
+                Text(sub, style = T.small, color = subColor)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                HCard(Modifier.weight(1f)) {
+                    Text("FOCUSED", style = T.label, color = c.muted)
+                    Text(Core.dur(focusToday), style = T.title, color = c.ink)
+                }
+                HCard(Modifier.weight(1f)) {
+                    Text("RESISTED", style = T.label, color = c.muted)
+                    Text("${d.blocksByDay[today()] ?: 0}x", style = T.title, color = c.ink)
+                }
+            }
+            SleepCard(d, perms, fix)
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+/**
+ * Sleep tracking: start it before bed, stop it in the morning. If the phone is used while
+ * it's on, Engine asks "You're up?" by notification instead of assuming.
+ */
+@Composable
+private fun SleepCard(d: Data, perms: PermState, fix: Fixes) {
+    val c = H.c
+    val ctx = LocalContext.current
+    val now by rememberNow()
+    val last = d.sleeps.maxByOrNull { it.end }
+    HCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Glyph(G.Moon, color = c.sleep, size = 22.dp)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(if (d.sleepStart > 0) "Sleeping" else "Sleep", style = T.h, color = c.ink)
+                Text(
+                    when {
+                        d.sleepStart > 0 -> "Since ${java.time.Instant.ofEpochMilli(d.sleepStart).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("h:mm a"))} - if you use your phone, I'll ask if you're up."
+                        last != null -> "Last night ${Core.dur(last.ms)}. Start it before bed, stop it in the morning."
+                        else -> "Start it before bed, stop it in the morning. It joins the week graph."
+                    },
+                    style = T.small, color = c.muted,
+                )
+            }
+            if (d.sleepStart > 0) {
+                Text(Core.dur(now - d.sleepStart), style = T.title, color = c.sleep)
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        if (d.sleepStart > 0) {
+            HButton("I'm awake", { Engine.stopSleep(ctx) }, Modifier.fillMaxWidth())
+        } else {
+            HButton("Start sleep", {
+                if (!perms.notif) fix.notifications()
+                Engine.startSleep(ctx)
+            }, Modifier.fillMaxWidth(), Kind.Soft)
+        }
+    }
+}
+
+@Composable
+private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
+    val breakLen = when { a.breakMin > 0 -> a.breakMin; defaultBreak > 0 -> defaultBreak; else -> 5 }
+    val c = H.c
+    val ctx = LocalContext.current
+    val now by rememberNow()
+    val elapsed = now - a.phaseStart
+    val remaining = a.endsAt - now
+    val tag = when (a.phase) { Phase.FOCUS -> "FOCUS"; Phase.OVERTIME -> "OVERTIME"; Phase.BREAK -> "BREAK"; Phase.OPEN -> "BLOCKING" }
+    val clock = when (a.phase) {
+        Phase.FOCUS, Phase.BREAK -> Core.clock(remaining)
+        Phase.OVERTIME -> "+" + Core.clock(elapsed)
+        Phase.OPEN -> Core.clock(elapsed)
+    }
+    val prog = when (a.phase) { Phase.FOCUS, Phase.BREAK -> (elapsed.toFloat() / a.phaseMs).coerceIn(0f, 1f); else -> 1f }
+    val col = when (a.phase) { Phase.FOCUS, Phase.OPEN -> c.accent; Phase.OVERTIME -> c.sun; Phase.BREAK -> c.moss }
+
+    HCard {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            if (a.phase == Phase.BREAK) Doodle(Art.Cup, Modifier.fillMaxWidth().height(150.dp))
+            else {
+                Ring(prog, 232.dp, col, c.line)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(tag, style = T.label, color = c.muted)
+                    Text(clock, style = T.num, color = c.ink)
+                    Text(a.title, style = T.body, color = c.muted, maxLines = 1)
+                }
+            }
+        }
+        if (a.phase == Phase.BREAK) {
+            Text(clock, style = T.num, color = c.ink, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+            Text(
+                if (a.earlyBreak) "Apps are open. A fresh ${a.focusMin} min focus block starts when this ends."
+                else "Apps are open. Stretch, drink water.",
+                style = T.body, color = c.muted, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
+            )
+        } else {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "$blockedCount apps blocked" + if (a.blocks > 0) " - held the line ${a.blocks}x" else "",
+                style = T.small, color = c.muted, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+        when (a.phase) {
+            Phase.FOCUS -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                HButton("Break now · $breakLen min", { Engine.earlyBreak(ctx) }, Modifier.fillMaxWidth(), Kind.Soft)
+                Text(
+                    "Time so far counts as focused. After the break, a fresh ${if (a.focusMin > 0) a.focusMin else (a.phaseMs / 60_000).toInt()} min block starts and apps lock again.",
+                    style = T.small, color = c.muted, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
+                )
+                HoldButton("Hold to end early", { Engine.finish(ctx) }, Modifier.fillMaxWidth())
+            }
+            Phase.OPEN -> HoldButton("Hold to resume my apps", { Engine.finish(ctx) }, Modifier.fillMaxWidth())
+            Phase.OVERTIME -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (a.breakMin > 0) HButton("${a.breakMin} min break", { Engine.toBreak(ctx) }, Modifier.weight(1f), Kind.Soft)
+                HButton("Finish", { Engine.finish(ctx) }, Modifier.weight(1f))
+            }
+            Phase.BREAK -> if (a.earlyBreak) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                HButton("Start focus now", { Engine.skipBreak(ctx) }, Modifier.weight(1f))
+                HButton("Finish", { Engine.finish(ctx) }, Modifier.weight(1f), Kind.Ghost)
+            } else HButton("Skip break", { Engine.finish(ctx) }, Modifier.fillMaxWidth(), Kind.Ghost)
+        }
+    }
+}
+
+// ---------------------------------------------------------------- tasks
+
+@Composable
+fun TasksScreen(onStarted: () -> Unit) {
+    val c = H.c
+    val ctx = LocalContext.current
+    val d by Store.data.collectAsState()
+    var editing by remember { mutableStateOf<Task?>(null) }
+    var creating by remember { mutableStateOf(false) }
+    var showSaved by rememberSaveable { mutableStateOf(false) }
+    if (showSaved) { SavedScreen { showSaved = false }; return }
+
+    Column(Modifier.fillMaxSize()) {
+        Header("Tasks", "Presets you can start in one tap") { IconBtn(G.Plus, { creating = true }) }
+        var picksRefresh by remember { mutableIntStateOf(Daily.refreshCount(ctx)) }
+        LazyColumn(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item(key = "daily_head") {
+                var refresh by remember { mutableIntStateOf(Daily.refreshCount(ctx)) }
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("TODAY'S PICKS", style = T.label, color = c.muted, modifier = Modifier.weight(1f))
+                    Chip("Saved \u00b7 ${d.saved.size}", false) { showSaved = true }
+                    Spacer(Modifier.width(8.dp))
+                    Chip("Refresh picks", false) { refresh = Daily.bumpRefresh(ctx); picksRefresh = refresh }
+                }
+            }
+            items(Daily.recs(ctx, picksRefresh), key = { it.kind }) { r ->
+                HCard(onClick = {
+                    runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(r.url))) }
+                }) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(r.kind, style = T.label, color = c.accent, modifier = Modifier.weight(1f))
+                        Text(
+                            android.net.Uri.parse(r.url).host?.removePrefix("www.") + " \u2197",
+                            style = T.small, color = c.accent,
+                        )
+                        val isSaved = d.saved.any { it.url == r.url }
+                        Box(
+                            Modifier.size(36.dp).clip(CircleShape).clickable {
+                                Store.update { s ->
+                                    if (isSaved) s.copy(saved = s.saved.filterNot { it.url == r.url })
+                                    else s.copy(saved = listOf(SavedItem(r.kind, r.title, r.why, r.url, System.currentTimeMillis())) + s.saved)
+                                }
+                            },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Glyph(G.Bookmark, color = if (isSaved) c.accent else c.muted, size = 20.dp, filled = isSaved)
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(r.title, style = T.h, color = c.ink)
+                    Text(r.why, style = T.small, color = c.muted)
+                }
+            }
+            item(key = "tasks_head") { SectionLabel("YOUR TASKS") }
+            if (d.tasks.isEmpty()) item(key = "tasks_empty") {
+                Text("No tasks yet. Tap + to add one with a focus length and a break.", style = T.body, color = c.muted)
+            }
+            items(d.tasks, key = { it.id }) { t ->
+                HCard(onClick = { editing = t }) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(t.title, style = T.h, color = c.ink)
+                            Text("${t.focusMin} min focus - ${if (t.breakMin > 0) "${t.breakMin} min break" else "no break"}", style = T.small, color = c.muted)
+                        }
+                        Box(
+                            Modifier.size(46.dp).clip(CircleShape).background(c.accent).clickable {
+                                when {
+                                    d.active != null -> Toast.makeText(ctx, "A session is already running", Toast.LENGTH_SHORT).show()
+                                    d.blocked.isEmpty() -> Toast.makeText(ctx, "Choose apps to block first", Toast.LENGTH_SHORT).show()
+                                    !Perms.overlay(ctx) || !Perms.usage(ctx) -> Toast.makeText(ctx, "Allow display over apps and usage access first (Today tab)", Toast.LENGTH_SHORT).show()
+                                    else -> { Engine.startFocus(ctx, t, t.title, t.focusMin, t.breakMin); onStarted() }
+                                }
+                            },
+                            contentAlignment = Alignment.Center,
+                        ) { Glyph(G.Play, color = c.onAccent, size = 20.dp, weight = 2f) }
+                    }
+                }
+            }
+        }
+    }
+
+    if (creating || editing != null) {
+        TaskEditor(
+            task = editing, defFocus = d.prefs.defaultFocus, defBreak = d.prefs.defaultBreak,
+            onSave = { t -> Store.update { s -> s.copy(tasks = if (s.tasks.any { it.id == t.id }) s.tasks.map { if (it.id == t.id) t else it } else s.tasks + t) }; creating = false; editing = null },
+            onDelete = editing?.let { e -> { Store.update { s -> s.copy(tasks = s.tasks.filter { it.id != e.id }) }; editing = null } },
+            onDismiss = { creating = false; editing = null },
+        )
+    }
+}
+
+@Composable
+private fun TaskEditor(task: Task?, defFocus: Int, defBreak: Int, onSave: (Task) -> Unit, onDelete: (() -> Unit)?, onDismiss: () -> Unit) {
+    val c = H.c
+    var title by remember { mutableStateOf(task?.title ?: "") }
+    var focus by remember { mutableIntStateOf(task?.focusMin ?: defFocus) }
+    var brk by remember { mutableIntStateOf(task?.breakMin ?: defBreak) }
+    AlertDialog(
+        onDismissRequest = onDismiss, containerColor = c.surface, titleContentColor = c.ink, textContentColor = c.ink,
+        title = { Text(if (task == null) "New task" else "Edit task", style = T.title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                OutlinedTextField(title, { title = it }, singleLine = true, label = { Text("Title") }, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
+                Row(verticalAlignment = Alignment.CenterVertically) { Text("Focus", Modifier.weight(1f), style = T.body); Stepper(focus, "min", { focus = it }, 1, 480) }
+                Row(verticalAlignment = Alignment.CenterVertically) { Text("Break", Modifier.weight(1f), style = T.body); Stepper(brk, "min", { brk = it }, 0, 180) }
+                Text("Tap a number to type exact minutes, like 33 focus and 7 break.", style = T.small, color = c.muted)
+                Text("When focus ends, blocking carries on as overtime until you take your break or finish.", style = T.small, color = c.muted)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { if (title.isNotBlank()) onSave(Task(task?.id ?: UUID.randomUUID().toString(), title.trim(), focus, brk, System.currentTimeMillis())) }) {
+                Text("Save", color = c.accent)
+            }
+        },
+        dismissButton = {
+            Row {
+                if (onDelete != null) TextButton(onClick = onDelete) { Text("Delete", color = c.clay) }
+                TextButton(onClick = onDismiss) { Text("Cancel", color = c.muted) }
+            }
+        },
+    )
+}
+
+// ---------------------------------------------------------------- apps
+
+private fun toggleBlocked(pkg: String) =
+    Store.update { s -> s.copy(blocked = if (pkg in s.blocked) s.blocked - pkg else s.blocked + pkg) }
+
+@Composable
+private fun AppRow(app: AppInfo, on: Boolean, sub: String?, heavy: Boolean, enabled: Boolean, modifier: Modifier = Modifier) {
+    val c = H.c
+    val ctx = LocalContext.current
+    val icon by produceState<androidx.compose.ui.graphics.ImageBitmap?>(Apps.iconCached(app.pkg)?.asImageBitmap(), app.pkg) {
+        if (value == null) value = withContext(Dispatchers.Default) { Apps.icon(ctx, app.pkg)?.asImageBitmap() }
+    }
+    Row(
+        modifier.fillMaxWidth().clickable(enabled = enabled) { toggleBlocked(app.pkg) }.padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val ic = icon
+        if (ic != null) Image(ic, null, Modifier.size(42.dp).clip(RoundedCornerShape(11.dp)))
+        else Box(Modifier.size(42.dp).clip(RoundedCornerShape(11.dp)).background(c.line))
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(app.label, style = T.body, color = c.ink, maxLines = 1)
+            if (sub != null) Text(sub, style = T.small, color = if (heavy) c.accent else c.muted, maxLines = 1)
+        }
+        Switch(on, { toggleBlocked(app.pkg) }, enabled = enabled, colors = switchColors())
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    Text(text, style = T.label, color = H.c.muted, modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 2.dp))
+}
+
+@Composable
+fun AppsScreen(perms: PermState, fix: Fixes) {
+    val c = H.c
+    val ctx = LocalContext.current
+    val d by Store.data.collectAsState()
+    val locked = d.active?.blocking == true
+
+    // Paint instantly from the preloaded cache (memory, else disk); refresh behind the scenes.
+    var apps by remember { mutableStateOf(Apps.cached() ?: emptyList()) }
+    LaunchedEffect(Unit) {
+        apps = withContext(Dispatchers.IO) { Apps.refresh(ctx) }
+    }
+
+    // Today's foreground time per app, seeded from cache so minutes show on first paint;
+    // refreshed while this tab is open. No usage access -> empty, never a crash.
+    val usage by produceState<Map<String, Long>>(Usage.cachedToday() ?: emptyMap(), perms.usage) {
+        while (perms.usage) {
+            value = withContext(Dispatchers.IO) { Usage.refreshToday(ctx) }
+            delay(30_000)
+        }
+    }
+    // The minutes shown are live, but the usage-based sort order is fixed when the tab opens so rows don't
+    // shuffle under your finger every refresh. Selecting/deselecting still re-groups instantly.
+    var rank by remember { mutableStateOf<Map<String, Long>?>(null) }
+    LaunchedEffect(usage) { if (rank == null && usage.isNotEmpty()) rank = usage }
+    val order = if (perms.usage) (rank ?: usage) else emptyMap()
+
+    var q by rememberSaveable { mutableStateOf("") }
+    val rows = remember(apps, d.blocked, order, q) { Core.orderApps(apps, d.blocked, order, q) }
+    val split = rows.indexOfFirst { it.pkg !in d.blocked }.let { if (it < 0) rows.size else it }
+    val installed = remember(apps) { apps.map { it.pkg } }
+    val toAdd = remember(installed, d.blocked) { Core.suspectsToAdd(installed, d.blocked) }
+    var confirmClear by remember { mutableStateOf(false) }
+
+    Column(Modifier.fillMaxSize()) {
+        Header("Apps", "${d.blocked.size} blocked")
+        Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (locked) HCard(tint = H.c.sunSoft) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Glyph(G.Lock, color = c.ink, size = 20.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Blocking is on. You can add apps, but not remove them until it ends.", style = T.small, color = c.ink)
+                }
+            }
+            if (!perms.usage) HCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Allow usage access to see today's minutes per app and sort by most used.", style = T.small, color = c.muted, modifier = Modifier.weight(1f))
+                    Spacer(Modifier.width(10.dp))
+                    Chip("Allow", false, fix.usage)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                HButton(
+                    if (toAdd.isNotEmpty()) "Usual suspects +${toAdd.size}" else "Usual suspects",
+                    {
+                        when {
+                            apps.isEmpty() -> {}
+                            installed.none { it in Core.USUAL_SUSPECTS } ->
+                                Toast.makeText(ctx, "None of the usual suspects are installed", Toast.LENGTH_SHORT).show()
+                            toAdd.isEmpty() -> Toast.makeText(ctx, "They're all selected already", Toast.LENGTH_SHORT).show()
+                            else -> {
+                                val n = toAdd.size
+                                Store.update { it.copy(blocked = it.blocked + toAdd) }   // adds, never replaces
+                                Toast.makeText(ctx, "Added $n app${if (n == 1) "" else "s"}", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    Modifier.weight(1f), Kind.Soft,
+                )
+                HButton("Clear all", { confirmClear = true }, Modifier.weight(0.7f), Kind.Danger, enabled = d.blocked.isNotEmpty() && !locked)
+            }
+            OutlinedTextField(
+                q, { q = it }, singleLine = true, placeholder = { Text("Search apps") },
+                leadingIcon = { Glyph(G.Search, color = c.muted, size = 20.dp) },
+                shape = CircleShape, modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        LazyColumn(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)) {
+            if (split > 0) item(key = "h_sel") { SectionLabel("BLOCKED  -  $split") }
+            items(rows.subList(0, split), key = { it.pkg }) { app ->
+                val ms = usage[app.pkg] ?: 0L
+                AppRow(app, true, if (perms.usage) Core.usageLine(ms) else null, Core.isHeavy(ms), !locked, Modifier.animateItem())
+            }
+            if (split < rows.size) item(key = "h_rest") { SectionLabel(if (split > 0) "OTHER APPS" else "ALL APPS") }
+            items(rows.subList(split, rows.size), key = { it.pkg }) { app ->
+                val ms = usage[app.pkg] ?: 0L
+                AppRow(app, false, if (perms.usage) Core.usageLine(ms) else null, Core.isHeavy(ms), true, Modifier.animateItem())
+            }
+            if (rows.isEmpty() && apps.isNotEmpty()) item(key = "empty") {
+                Text("No apps match \"${q.trim()}\"", style = T.body, color = c.muted, modifier = Modifier.fillMaxWidth().padding(24.dp), textAlign = TextAlign.Center)
+            }
+        }
+    }
+
+    if (confirmClear) AlertDialog(
+        onDismissRequest = { confirmClear = false }, containerColor = c.surface, titleContentColor = c.ink, textContentColor = c.muted,
+        title = { Text("Clear all blocked apps?", style = T.title) },
+        text = { Text("This unselects all ${d.blocked.size} apps. Your tasks, history and settings stay as they are.", style = T.body) },
+        confirmButton = {
+            TextButton(onClick = {
+                confirmClear = false
+                if (Store.data.value.active?.blocking != true) Store.update { it.copy(blocked = emptySet()) }
+            }) { Text("Clear all", color = c.clay) }
+        },
+        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel", color = c.muted) } },
+    )
+}
+
+// ---------------------------------------------------------------- insights
+
+@Composable
+fun InsightsScreen(perms: PermState) {
+    val c = H.c
+    val ctx = LocalContext.current
+    val d by Store.data.collectAsState()
+    val usage by produceState<Usage.Snapshot?>(null, perms.usage) {
+        if (perms.usage) while (true) {
+            value = withContext(Dispatchers.IO) { runCatching { Usage.archive(ctx); Usage.live(ctx) }.getOrNull() }
+            delay(30_000)
+        }
+    }
+    val zone = ZoneId.systemDefault()
+    // Week navigation: 0 = the 7 days ending today, -1 = the week before, and so on.
+    var weekOffset by rememberSaveable { mutableIntStateOf(0) }
+    val end = LocalDate.now().plusDays(weekOffset * 7L)
+    val dates = (6 downTo 0).map { end.minusDays(it.toLong()) }
+    val screen = dates.map { dt ->
+        if (dt == LocalDate.now()) usage?.today?.values?.sum() ?: 0L else d.days[dt.toString()]?.screenMs ?: 0L
+    }
+    val focus = dates.map { dt -> d.sessions.filter { Instant.ofEpochMilli(it.start).atZone(zone).toLocalDate() == dt }.sumOf { it.focusMs + it.overtimeMs } }
+    val sleep = dates.map { dt -> d.sleepMsOn(dt) }
+    val labels = dates.map { it.dayOfWeek.getDisplayName(DayStyle.NARROW, Locale.getDefault()) }
+    val weekLabel = when (weekOffset) {
+        0 -> "This week"
+        -1 -> "Last week"
+        else -> {
+            val fmt = DateTimeFormatter.ofPattern("MMM d")
+            "${dates.first().format(fmt)} - ${dates.last().format(fmt)}"
+        }
+    }
+
+    val tot = screen.last(); val y = usage?.yesterdaySameTime ?: 0L
+    val headline = when {
+        !perms.usage -> "Allow usage access to see how your day compares."
+        y > 0 && tot < y -> "${Core.dur(y - tot)} less than yesterday by this time."
+        y > 0 && tot > y -> "${Core.dur(tot - y)} more than yesterday by this time."
+        y > 0 -> "Right on yesterday's pace."
+        else -> "Come back after a day of data for your first comparison."
+    }
+    val have = d.streakDays()
+    val frozen = d.frozenDays()
+    val streak = Core.streak(d.sessionDays(), frozen, LocalDate.now())
+    val frozenIdx = dates.indices.filter { dates[it] in frozen }.toSet()
+    val restoreGap = Core.restoreGap(have, LocalDate.now())
+    val restoresLeft = Core.restoresLeft(
+        d.restoreUsedOn.mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }, LocalDate.now(),
+    )
+    var confirmRestore by remember { mutableStateOf(false) }
+    val topToday = usage?.today?.entries?.sortedByDescending { it.value }?.take(6) ?: emptyList()
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Header("Insights", "Are you getting your time back?")
+        Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            HCard {
+                Text("TODAY, SO FAR", style = T.label, color = c.muted)
+                Text(if (perms.usage) Core.dur(tot) else "-", style = T.display, color = c.ink)
+                Text(headline, style = T.body, color = if (y > 0 && tot < y) c.moss else c.muted)
+            }
+            HCard {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Your week", style = T.h, color = c.ink, modifier = Modifier.weight(1f))
+                    Text(if (streak > 0) "$streak day streak" else "no streak yet", style = T.small, color = c.muted)
+                    GraphSwitch(d.prefs.graphMode == 1) { lines ->
+                        Store.update { it.copy(prefs = it.prefs.copy(graphMode = if (lines) 1 else 0)) }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(Modifier.size(10.dp).clip(CircleShape).background(c.accent.copy(alpha = 0.55f)))
+                        Text("Screen", style = T.small, color = c.muted)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(Modifier.size(10.dp).clip(CircleShape).background(c.moss))
+                        Text("Focused", style = T.small, color = c.muted)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(Modifier.size(10.dp).clip(CircleShape).background(c.sleep))
+                        Text("Sleep", style = T.small, color = c.muted)
+                    }
+                    if (frozenIdx.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Glyph(G.Snow, color = c.ice, size = 14.dp)
+                        Text("Frozen", style = T.small, color = c.ice)
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                WeekGraph(screen, focus, sleep, labels, if (weekOffset == 0) 6 else -1, lines = d.prefs.graphMode == 1, frozen = frozenIdx)
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(32.dp).clip(CircleShape).border(1.dp, c.line, CircleShape)
+                            .clickable { if (weekOffset > -52) weekOffset-- },
+                        contentAlignment = Alignment.Center,
+                    ) { Glyph(G.Back, color = c.ink, size = 18.dp) }
+                    Text(weekLabel, style = T.small, color = c.ink, modifier = Modifier.widthIn(min = 92.dp), textAlign = TextAlign.Center)
+                    Box(
+                        Modifier.size(32.dp).clip(CircleShape).border(1.dp, c.line, CircleShape)
+                            .clickable { if (weekOffset < 0) weekOffset++ },
+                        contentAlignment = Alignment.Center,
+                    ) { Glyph(G.Next, color = if (weekOffset < 0) c.ink else c.muted.copy(alpha = 0.4f), size = 18.dp) }
+                }
+                Spacer(Modifier.height(12.dp))
+                if (restoreGap.isNotEmpty()) {
+                    Text(
+                        "Streak broken by ${restoreGap.size} missed day${if (restoreGap.size == 1) "" else "s"}. " +
+                            "$restoresLeft of ${Core.RESTORES_PER_MONTH} restores left this month.",
+                        style = T.small, color = c.muted,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    if (restoresLeft >= restoreGap.size) {
+                        HButton(
+                            "Restore streak" + if (restoreGap.size > 1) " (uses ${restoreGap.size})" else "",
+                            { confirmRestore = true }, Modifier.fillMaxWidth(), Kind.Soft,
+                        )
+                    } else {
+                        Text("Not enough restores left to cover the gap. They refill next month.", style = T.small, color = c.muted)
+                    }
+                } else {
+                    Text("$restoresLeft of ${Core.RESTORES_PER_MONTH} streak restores left this month.", style = T.small, color = c.muted)
+                }
+            }
+            if (topToday.isNotEmpty()) HCard {
+                Text("Most used today", style = T.h, color = c.ink)
+                Spacer(Modifier.height(10.dp))
+                val top = topToday.first().value.toFloat().coerceAtLeast(1f)
+                topToday.forEach { (pkg, ms) ->
+                    val icon by produceState<androidx.compose.ui.graphics.ImageBitmap?>(Apps.iconCached(pkg)?.asImageBitmap(), pkg) {
+                        if (value == null) value = withContext(Dispatchers.Default) { Apps.icon(ctx, pkg)?.asImageBitmap() }
+                    }
+                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val ic = icon
+                        if (ic != null) Image(ic, null, Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)))
+                        else Box(Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)).background(c.line))
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Row { Text(Apps.label(ctx, pkg), style = T.small, color = c.ink, modifier = Modifier.weight(1f), maxLines = 1); Text(Core.dur(ms), style = T.small, color = c.muted) }
+                            Spacer(Modifier.height(5.dp))
+                            Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(c.line)) {
+                                Box(Modifier.fillMaxWidth(ms / top).fillMaxHeight().background(c.accent))
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+
+    if (confirmRestore) AlertDialog(
+        onDismissRequest = { confirmRestore = false }, containerColor = c.surface, titleContentColor = c.ink, textContentColor = c.muted,
+        title = { Text("Restore your streak?", style = T.title) },
+        text = {
+            Text(
+                "This freezes ${restoreGap.size} missed day${if (restoreGap.size == 1) "" else "s"} so your streak survives. " +
+                    "Frozen days don't add to the count. " +
+                    "It uses ${restoreGap.size} of your ${Core.RESTORES_PER_MONTH} monthly restores, leaving ${restoresLeft - restoreGap.size}.",
+                style = T.body,
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                confirmRestore = false
+                if (Engine.restoreStreak(ctx)) Toast.makeText(ctx, "Streak restored", Toast.LENGTH_SHORT).show()
+            }) { Text("Restore", color = c.accent) }
+        },
+        dismissButton = { TextButton(onClick = { confirmRestore = false }) { Text("Cancel", color = c.muted) } },
+    )
+}
+
+@Composable
+fun SavedScreen(onBack: () -> Unit) {
+    val c = H.c
+    val ctx = LocalContext.current
+    val d by Store.data.collectAsState()
+    Column(Modifier.fillMaxSize()) {
+        Header("Saved", "Your read-later list. Yours forever.", back = onBack)
+        if (d.saved.isEmpty()) {
+            Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Glyph(G.Bookmark, color = c.muted, size = 40.dp)
+                Spacer(Modifier.height(12.dp))
+                Text("Nothing saved yet", style = T.title, color = c.ink)
+                Text("Tap the bookmark on any pick and it lives here.", style = T.body, color = c.muted, textAlign = TextAlign.Center)
+            }
+        }
+        LazyColumn(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(d.saved, key = { it.url }) { r ->
+                HCard(onClick = {
+                    runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(r.url))) }
+                }) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(r.kind, style = T.label, color = c.accent, modifier = Modifier.weight(1f))
+                        Box(
+                            Modifier.size(36.dp).clip(CircleShape).clickable {
+                                Store.update { s -> s.copy(saved = s.saved.filterNot { it.url == r.url }) }
+                            },
+                            contentAlignment = Alignment.Center,
+                        ) { Text("\u2715", style = T.body, color = c.muted) }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(r.title, style = T.h, color = c.ink)
+                    Text(
+                        (android.net.Uri.parse(r.url).host?.removePrefix("www.") ?: "") + " \u2197",
+                        style = T.small, color = c.muted,
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- settings
+
+@Composable
+fun SettingsScreen(perms: PermState, fix: Fixes, onBack: () -> Unit, onExport: () -> Unit, onImport: () -> Unit) {
+    val c = H.c
+    val ctx = LocalContext.current
+    val d by Store.data.collectAsState()
+    val p = d.prefs
+    var confirmImport by remember { mutableStateOf(false) }
+    fun set(f: (Prefs) -> Prefs) = Store.update { it.copy(prefs = f(it.prefs)) }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Header("Settings", back = onBack)
+        Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            HCard {
+                Text("Appearance", style = T.h, color = c.ink)
+                Spacer(Modifier.height(12.dp))
+                Segmented(listOf("System", "Light", "Dark", "Wild"), p.theme) { v -> set { it.copy(theme = v) } }
+            }
+            HCard {
+                Text("Alert tones", style = T.h, color = c.ink)
+                Spacer(Modifier.height(12.dp))
+                Text("Focus complete", style = T.small, color = c.muted)
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Notifier.tones.forEach { t -> Chip(t.label, p.focusTone == t.id) { set { it.copy(focusTone = t.id) }; Notifier.preview(ctx, t) } }
+                }
+                Spacer(Modifier.height(14.dp))
+                Text("Break over", style = T.small, color = c.muted)
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Notifier.tones.forEach { t -> Chip(t.label, p.breakTone == t.id) { set { it.copy(breakTone = t.id) }; Notifier.preview(ctx, t) } }
+                }
+            }
+            HCard {
+                Text("Defaults", style = T.h, color = c.ink)
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) { Text("Focus", Modifier.weight(1f), style = T.body); Stepper(p.defaultFocus, "min", { v -> set { it.copy(defaultFocus = v) } }, 1, 480) }
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) { Text("Break", Modifier.weight(1f), style = T.body); Stepper(p.defaultBreak, "min", { v -> set { it.copy(defaultBreak = v) } }, 0, 180) }
+            }
+            HCard {
+                Text("Your data", style = T.h, color = c.ink)
+                Text("Everything lives on this phone. Export a backup any time; import restores it.", style = T.small, color = c.muted)
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HButton("Export", onExport, Modifier.weight(1f), Kind.Soft)
+                    HButton("Import", { confirmImport = true }, Modifier.weight(1f), Kind.Ghost)
+                }
+            }
+            HCard {
+                Text("Suggestions", style = T.h, color = c.ink)
+                val at = Daily.importedAt(ctx)
+                Text(
+                    if (at > 0) "Using your imported suggestions file, updated " +
+                        java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+                            .format(DateTimeFormatter.ofPattern("d MMM")) + ". Import a newer file any time; nothing leaves this phone."
+                    else "Today's picks come from the built-in list. Import a suggestions file to replace them; it stays on this phone.",
+                    style = T.small, color = c.muted,
+                )
+                Spacer(Modifier.height(12.dp))
+                val sugLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                    androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+                ) { uri ->
+                    if (uri != null) {
+                        val text = runCatching {
+                            ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
+                        }.getOrNull()
+                        val n = if (text == null) -1 else Daily.import(ctx, text)
+                        Toast.makeText(
+                            ctx,
+                            if (n > 0) "Suggestions updated: $n entries" else "That file isn't a valid suggestions file",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+                HButton("Import suggestions file", { sugLauncher.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth(), Kind.Soft)
+                Spacer(Modifier.height(10.dp))
+                var folderTick by remember { mutableIntStateOf(0) }
+                val folderName = remember(folderTick) { Folder.folderName(ctx) }
+                val treeLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                    androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree(),
+                ) { uri ->
+                    if (uri != null) {
+                        Folder.grant(ctx, uri)
+                        folderTick++
+                        Thread { runCatching { Folder.sync(ctx) } }.start()
+                        Toast.makeText(ctx, "Watching that folder for suggestions", Toast.LENGTH_LONG).show()
+                    }
+                }
+                Text(
+                    if (folderName != null) "Watching folder: $folderName. Drop suggestions.json in there and Hush picks it up on open."
+                    else "Or grant your Hush folder once (create Download/Hush in the picker) and Hush auto-updates from suggestions.json dropped in there.",
+                    style = T.small, color = c.muted,
+                )
+                Spacer(Modifier.height(10.dp))
+                HButton(
+                    if (folderName != null) "Change watched folder" else "Watch my Hush folder",
+                    { treeLauncher.launch(null) }, Modifier.fillMaxWidth(), Kind.Ghost,
+                )
+            }
+            SetupCard(perms, fix, everything = true)
+            Text(
+                "Hush 0.1  -  local only. Accounts can be added later without losing what's here.",
+                style = T.small, color = c.muted, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), textAlign = TextAlign.Center,
+            )
+        }
+    }
+
+    if (confirmImport) AlertDialog(
+        onDismissRequest = { confirmImport = false }, containerColor = c.surface, titleContentColor = c.ink, textContentColor = c.muted,
+        title = { Text("Restore from backup?", style = T.title) },
+        text = { Text("This replaces your tasks, blocked apps, history and settings with the file's contents.", style = T.body) },
+        confirmButton = { TextButton(onClick = { confirmImport = false; onImport() }) { Text("Choose file", color = c.accent) } },
+        dismissButton = { TextButton(onClick = { confirmImport = false }) { Text("Cancel", color = c.muted) } },
+    )
+}

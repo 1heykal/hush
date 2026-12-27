@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Chunky "pressed-ledge" button: the face sits 3dp above a darker edge. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:top="3dp">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/w_clay_edge" />
+            <corners android:radius="14dp" />
+        </shape>
+    </item>
+    <item android:bottom="3dp">
+        <shape android:shape="rectangle">
+            <solid android:color="@color/w_clay" />
+            <corners android:radius="14dp" />
+        </shape>
+    </item>
+</layer-list>
