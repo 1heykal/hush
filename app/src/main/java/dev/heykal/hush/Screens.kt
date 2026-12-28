@@ -557,6 +557,26 @@ fun TasksScreen(onStarted: () -> Unit) {
     val d by Store.data.collectAsState()
     var editing by remember { mutableStateOf<Task?>(null) }
     var creating by remember { mutableStateOf(false) }
+    var editingRoutine by remember { mutableStateOf<Routine?>(null) }
+    var creatingRoutine by remember { mutableStateOf(false) }
+
+    // One start path for task cards and routine rows; routine starts carry their
+    // origin so finishing marks the task done in that routine for today.
+    fun startTask(t: Task, routineId: String? = null) {
+        when {
+            d.active != null -> Toast.makeText(ctx, "A session is already running", Toast.LENGTH_SHORT).show()
+            d.blocked.isEmpty() -> Toast.makeText(ctx, "Choose apps to block first", Toast.LENGTH_SHORT).show()
+            !Perms.overlay(ctx) || !Perms.usage(ctx) -> Toast.makeText(ctx, "Allow display over apps and usage access first (Today tab)", Toast.LENGTH_SHORT).show()
+            else -> {
+                if (t.rounds > 0) Engine.startCycle(
+                    ctx, t, t.title, t.focusMin,
+                    if (t.breakMin > 0) t.breakMin else d.prefs.defaultBreak,
+                    t.rounds, t.longBreakMin, routineId,
+                ) else Engine.startFocus(ctx, t, t.title, t.focusMin, t.breakMin, routineId)
+                onStarted()
+            }
+        }
+    }
     var showSaved by rememberSaveable { mutableStateOf(false) }
     if (showSaved) { SavedScreen { showSaved = false }; return }
 
@@ -582,6 +602,18 @@ fun TasksScreen(onStarted: () -> Unit) {
                     }
                 }
             }
+            item(key = "routines_head") {
+                Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (c.style == 7) "> routines" else c.cased("ROUTINES"), style = c.labelStyle, color = c.muted, modifier = Modifier.weight(1f))
+                    Chip("New routine", false) { creatingRoutine = true }
+                }
+            }
+            if (d.routines.isEmpty()) item(key = "routines_empty") {
+                Text("A routine is a set of tasks that renews every day. Tap New routine to build one.", style = T.body, color = c.muted)
+            }
+            items(d.routines, key = { "routine_" + it.id }) { r ->
+                RoutineCard(r, d, onStart = { t -> startTask(t, r.id) }, onEdit = { editingRoutine = r })
+            }
             item(key = "tasks_head") { SectionLabel("YOUR TASKS") }
             if (d.tasks.isEmpty()) item(key = "tasks_empty") {
                 Text("No tasks yet. Tap + to add one with a focus length and a break.", style = T.body, color = c.muted)
@@ -598,21 +630,7 @@ fun TasksScreen(onStarted: () -> Unit) {
                             )
                         }
                         Box(
-                            Modifier.size(46.dp).clip(CircleShape).background(c.accent).clickable {
-                                when {
-                                    d.active != null -> Toast.makeText(ctx, "A session is already running", Toast.LENGTH_SHORT).show()
-                                    d.blocked.isEmpty() -> Toast.makeText(ctx, "Choose apps to block first", Toast.LENGTH_SHORT).show()
-                                    !Perms.overlay(ctx) || !Perms.usage(ctx) -> Toast.makeText(ctx, "Allow display over apps and usage access first (Today tab)", Toast.LENGTH_SHORT).show()
-                                    else -> {
-                                        if (t.rounds > 0) Engine.startCycle(
-                                            ctx, t, t.title, t.focusMin,
-                                            if (t.breakMin > 0) t.breakMin else d.prefs.defaultBreak,
-                                            t.rounds, t.longBreakMin,
-                                        ) else Engine.startFocus(ctx, t, t.title, t.focusMin, t.breakMin)
-                                        onStarted()
-                                    }
-                                }
-                            },
+                            Modifier.size(46.dp).clip(CircleShape).background(c.accent).clickable { startTask(t) },
                             contentAlignment = Alignment.Center,
                         ) { Glyph(G.Play, color = c.onAccent, size = 20.dp, weight = 2f) }
                     }
@@ -625,8 +643,184 @@ fun TasksScreen(onStarted: () -> Unit) {
         TaskEditor(
             task = editing, defFocus = d.prefs.defaultFocus, defBreak = d.prefs.defaultBreak,
             onSave = { t -> Store.update { s -> s.copy(tasks = if (s.tasks.any { it.id == t.id }) s.tasks.map { if (it.id == t.id) t else it } else s.tasks + t) }; creating = false; editing = null },
-            onDelete = editing?.let { e -> { Store.update { s -> s.copy(tasks = s.tasks.filter { it.id != e.id }) }; editing = null } },
+            onDelete = editing?.let { e -> {
+                Store.update { s -> s.copy(
+                    tasks = s.tasks.filter { it.id != e.id },
+                    routines = s.routines.map { r -> r.copy(taskIds = r.taskIds - e.id, doneTaskIds = r.doneTaskIds - e.id) },
+                ) }
+                editing = null
+            } },
             onDismiss = { creating = false; editing = null },
+        )
+    }
+
+    if (creatingRoutine || editingRoutine != null) {
+        RoutineEditor(
+            routine = editingRoutine, d = d,
+            onSave = { r ->
+                Store.update { s -> s.copy(routines = if (s.routines.any { it.id == r.id }) s.routines.map { if (it.id == r.id) r else it } else s.routines + r) }
+                creatingRoutine = false; editingRoutine = null
+            },
+            onDelete = editingRoutine?.let { e -> {
+                Store.update { s -> s.copy(routines = s.routines.filter { it.id != e.id }) }
+                editingRoutine = null
+            } },
+            onDismiss = { creatingRoutine = false; editingRoutine = null },
+        )
+    }
+}
+
+private fun taskMeta(t: Task, defBreak: Int): String =
+    if (t.rounds > 0) "${t.focusMin}m focus · ${if (t.breakMin > 0) t.breakMin else defBreak}m break · ${t.rounds} rounds"
+    else "${t.focusMin}m focus · ${if (t.breakMin > 0) "${t.breakMin}m break" else "no break"}"
+
+/**
+ * One daily routine: its tasks with today's check marks. Done marks are dated, so a
+ * new day shows everything unchecked again — the routine renews itself.
+ */
+@Composable
+private fun RoutineCard(r: Routine, d: Data, onStart: (Task) -> Unit, onEdit: () -> Unit) {
+    val c = H.c
+    val today = LocalDate.now().toEpochDay()
+    val tasks = r.taskIds.mapNotNull { id -> d.tasks.firstOrNull { it.id == id } }
+    val done = r.doneOn(today)
+    val next = tasks.firstOrNull { it.id !in done }
+    HCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(r.name.ifBlank { "Routine" }, style = T.h, color = c.ink, modifier = Modifier.weight(1f))
+            if (tasks.isNotEmpty()) Text("${tasks.count { it.id in done }}/${tasks.size}", style = T.small, color = c.moss)
+            Spacer(Modifier.width(6.dp))
+            IconBtn(G.Pencil, onEdit, tint = c.muted)
+        }
+        if (tasks.isEmpty()) {
+            Text("No tasks yet. Tap the pencil to add some.", style = T.small, color = c.muted)
+        }
+        tasks.forEach { t ->
+            val isDone = t.id in done
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onStart(t) }.padding(vertical = 9.dp, horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier.size(26.dp).clip(CircleShape)
+                        .background(if (isDone) c.moss else Color.Transparent)
+                        .border(2.dp, c.moss, CircleShape)
+                        .clickable {
+                            Store.update { s -> s.copy(routines = s.routines.map { if (it.id == r.id) it.toggleDone(t.id, today) else it }) }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) { if (isDone) Glyph(G.Check, color = c.onAccent, size = 15.dp, weight = 2.6f) }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(t.title, style = T.body, color = if (isDone) c.muted else c.ink)
+                    Text(taskMeta(t, d.prefs.defaultBreak), style = T.small, color = c.muted)
+                }
+                Glyph(G.Play, color = if (isDone) c.muted else c.accent, size = 18.dp, weight = 2f)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        if (next != null) HButton("Start next · ${next.title}", { onStart(next) })
+        else if (tasks.isNotEmpty()) Text("Done for today. Renews tomorrow morning.", style = T.small, color = c.moss)
+    }
+}
+
+/**
+ * Build or edit a routine: name it, pull in existing tasks, or create a new task —
+ * a task created here lands in Tasks as well as in this routine.
+ */
+@Composable
+private fun RoutineEditor(routine: Routine?, d: Data, onSave: (Routine) -> Unit, onDelete: (() -> Unit)?, onDismiss: () -> Unit) {
+    val c = H.c
+    var name by remember { mutableStateOf(routine?.name ?: "") }
+    var included by remember { mutableStateOf(routine?.taskIds ?: emptyList()) }
+    var picking by remember { mutableStateOf(false) }
+    var creatingTask by remember { mutableStateOf(false) }
+    val includedTasks = included.mapNotNull { id -> d.tasks.firstOrNull { it.id == id } }
+    val available = d.tasks.filter { it.id !in included }
+
+    AlertDialog(
+        onDismissRequest = onDismiss, containerColor = c.surface, titleContentColor = c.ink, textContentColor = c.ink,
+        title = { Text(if (routine == null) "New routine" else "Edit routine", style = T.title) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(name, { name = it }, singleLine = true, label = { Text("Routine name") }, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
+                Text("IN THIS ROUTINE", style = T.label, color = c.muted)
+                if (includedTasks.isEmpty()) Text("No tasks yet. Add existing ones, or create a new task.", style = T.small, color = c.muted)
+                includedTasks.forEach { t ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(t.title, style = T.body, color = c.ink)
+                            Text(taskMeta(t, d.prefs.defaultBreak), style = T.small, color = c.muted)
+                        }
+                        IconBtn(G.Close, { included = included - t.id }, tint = c.muted)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Chip("Add existing task", false) { picking = true }
+                    Chip("Create new task", false) { creatingTask = true }
+                }
+                Text("Renews every day: check marks reset each morning. New tasks also appear in Tasks.", style = T.small, color = c.muted)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (name.isNotBlank()) onSave(
+                        Routine(
+                            routine?.id ?: UUID.randomUUID().toString(), name.trim(), included,
+                            routine?.doneDate ?: 0, (routine?.doneTaskIds ?: emptyList()).filter { it in included },
+                        ),
+                    )
+                },
+                enabled = name.isNotBlank(),
+            ) { Text("Save", color = c.accent) }
+        },
+        dismissButton = {
+            Row {
+                if (onDelete != null) TextButton(onClick = onDelete) { Text("Delete", color = c.clay) }
+                TextButton(onClick = onDismiss) { Text("Cancel", color = c.muted) }
+            }
+        },
+    )
+
+    if (picking) {
+        AlertDialog(
+            onDismissRequest = { picking = false }, containerColor = c.surface, titleContentColor = c.ink, textContentColor = c.ink,
+            title = { Text("Add a task", style = T.title) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (available.isEmpty()) Text("Every task is already in this routine.", style = T.body, color = c.muted)
+                    available.forEach { t ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                .clickable { included = included + t.id; picking = false }
+                                .padding(vertical = 10.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(t.title, style = T.body, color = c.ink)
+                                Text(taskMeta(t, d.prefs.defaultBreak), style = T.small, color = c.muted)
+                            }
+                            Glyph(G.Plus, color = c.accent, size = 20.dp)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { picking = false }) { Text("Cancel", color = c.muted) } },
+        )
+    }
+
+    if (creatingTask) {
+        TaskEditor(
+            task = null, defFocus = d.prefs.defaultFocus, defBreak = d.prefs.defaultBreak,
+            onSave = { t ->
+                Store.update { s -> s.copy(tasks = s.tasks + t) }
+                included = included + t.id
+                creatingTask = false
+            },
+            onDelete = null,
+            onDismiss = { creatingTask = false },
         )
     }
 }

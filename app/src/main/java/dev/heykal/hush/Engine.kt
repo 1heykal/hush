@@ -183,13 +183,13 @@ object Engine {
     private fun now() = System.currentTimeMillis()
     private val active get() = Store.data.value.active
 
-    fun startFocus(ctx: Context, task: Task?, title: String, minutes: Int, breakMin: Int) =
-        begin(ctx, Core.focus(title.ifBlank { "Focus" }, task?.id, minutes, breakMin, now()))
+    fun startFocus(ctx: Context, task: Task?, title: String, minutes: Int, breakMin: Int, routineId: String? = null) =
+        begin(ctx, Core.focus(title.ifBlank { "Focus" }, task?.id, minutes, breakMin, now(), routineId))
 
     fun startOpen(ctx: Context, title: String) = begin(ctx, Core.open(title.ifBlank { "Focus" }, now()))
 
-    fun startCycle(ctx: Context, task: Task?, title: String, minutes: Int, breakMin: Int, rounds: Int, longBreakMin: Int) =
-        begin(ctx, Core.cycle(title.ifBlank { "Focus" }, task?.id, minutes, breakMin, rounds, longBreakMin, now()))
+    fun startCycle(ctx: Context, task: Task?, title: String, minutes: Int, breakMin: Int, rounds: Int, longBreakMin: Int, routineId: String? = null) =
+        begin(ctx, Core.cycle(title.ifBlank { "Focus" }, task?.id, minutes, breakMin, rounds, longBreakMin, now(), routineId))
 
     fun toBreak(ctx: Context) {
         val a = active ?: return
@@ -230,11 +230,23 @@ object Engine {
         return true
     }
 
+    /**
+     * A session started from a routine marks its task done for today once it ends with
+     * at least a minute focused. Marks are dated, so tomorrow starts unchecked again.
+     */
+    private fun Data.withRoutineDone(a: Active, log: SessionLog?): Data {
+        val rid = a.routineId ?: return this
+        val tid = a.taskId ?: return this
+        if (log == null || log.focusMs < 60_000) return this
+        val day = java.time.LocalDate.now().toEpochDay()
+        return copy(routines = routines.map { if (it.id == rid && tid in it.taskIds) it.markDone(tid, day) else it })
+    }
+
     fun finish(ctx: Context) {
         val a = active ?: return
         val log = Core.finish(a, now())
         Store.update {
-            it.copy(
+            it.withRoutineDone(a, log).copy(
                 sessions = (it.sessions + log).takeLast(2000), active = null,
                 pendingRating = if (log.focusMs >= 60_000) log.id else it.pendingRating,
             )
@@ -345,7 +357,7 @@ object Engine {
             return
         }
         Store.update { d ->
-            d.copy(
+            d.withRoutineDone(a, adv.log).copy(
                 active = adv.active,
                 sessions = adv.log?.let { (d.sessions + it).takeLast(2000) } ?: d.sessions,
                 pendingRating = adv.log?.takeIf { it.focusMs >= 60_000 }?.id ?: d.pendingRating,

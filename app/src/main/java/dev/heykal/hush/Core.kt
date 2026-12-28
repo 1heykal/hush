@@ -30,6 +30,7 @@ data class Active(
     val nextRound: Boolean = false, // current BREAK follows a finished round: next block is round+1
     val longBreak: Boolean = false, // current BREAK is the cycle's final long break
     val breakWarned: Boolean = false, // 1-minute warning already fired for the current BREAK
+    val routineId: String? = null,    // set when started from a routine: finishing marks its task done for today
 ) {
     val blocking: Boolean get() = phase != Phase.BREAK
     val endsAt: Long get() = if (phaseMs > 0) phaseStart + phaseMs else 0L
@@ -45,16 +46,17 @@ data class SessionLog(
 data class Advance(val active: Active?, val log: SessionLog?, val note: Note)
 
 object Core {
-    fun focus(title: String, taskId: String?, minutes: Int, breakMin: Int, now: Long) =
-        Active(Phase.FOCUS, taskId, title, now, now, minutes * 60_000L, breakMin, focusMin = minutes)
+    fun focus(title: String, taskId: String?, minutes: Int, breakMin: Int, now: Long, routineId: String? = null) =
+        Active(Phase.FOCUS, taskId, title, now, now, minutes * 60_000L, breakMin, focusMin = minutes, routineId = routineId)
 
     fun open(title: String, now: Long) = Active(Phase.OPEN, null, title, now, now, 0, 0)
 
     /** Pomodoro cycle: rounds of focus auto-switch to breaks; a long break ends it. */
-    fun cycle(title: String, taskId: String?, minutes: Int, breakMin: Int, rounds: Int, longBreakMin: Int, now: Long) =
+    fun cycle(title: String, taskId: String?, minutes: Int, breakMin: Int, rounds: Int, longBreakMin: Int, now: Long, routineId: String? = null) =
         Active(
             Phase.FOCUS, taskId, title, now, now, minutes * 60_000L, breakMin, focusMin = minutes,
             rounds = rounds.coerceIn(2, 8), round = 1, longBreakMin = longBreakMin.coerceAtLeast(0),
+            routineId = routineId,
         )
 
     /** Timer-driven transitions. Idempotent: returns null when nothing is due. */

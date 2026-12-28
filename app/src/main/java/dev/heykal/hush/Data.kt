@@ -33,6 +33,27 @@ data class Prefs(
     val draftRounds: Int = 4,           // cycle rounds, 2..8
     val draftLongBreak: Int = 15,       // cycle long break minutes
 )
+/**
+ * A daily routine: an ordered set of tasks (with their cycles). Done marks belong to
+ * one day only — [doneDate] is that epoch day; any other day reads as all unchecked,
+ * so the routine renews itself every morning with no reset job.
+ */
+data class Routine(
+    val id: String, val name: String, val taskIds: List<String> = emptyList(),
+    val doneDate: Long = 0, val doneTaskIds: List<String> = emptyList(),
+) {
+    fun doneOn(epochDay: Long): Set<String> =
+        if (doneDate == epochDay) doneTaskIds.toSet() else emptySet()
+
+    fun markDone(taskId: String, epochDay: Long): Routine =
+        copy(doneDate = epochDay, doneTaskIds = (doneOn(epochDay) + taskId).toList())
+
+    fun toggleDone(taskId: String, epochDay: Long): Routine {
+        val cur = doneOn(epochDay)
+        return copy(doneDate = epochDay, doneTaskIds = (if (taskId in cur) cur - taskId else cur + taskId).toList())
+    }
+}
+
 data class SavedItem(val kind: String, val title: String, val why: String, val url: String, val at: Long)
 data class Jot(val id: String, val text: String, val at: Long, val done: Boolean = false)  // parked distraction
 data class DayStat(val screenMs: Long, val top: Map<String, Long>)
@@ -58,6 +79,7 @@ data class Data(
     val saved: List<SavedItem> = emptyList(),  // bookmarks: read-later, untouched by suggestions file changes
     val jots: List<Jot> = emptyList(),          // parked distractions, checked off after the session
     val pendingRating: String? = null,          // session id awaiting a Struggled/Okay/Deep rating
+    val routines: List<Routine> = emptyList(),  // daily routines of tasks; renew every morning
 )
 
 /** Sleep counts toward the morning you wake up on: last night shows on today. */
@@ -129,6 +151,9 @@ object Codec {
         o.put("jots", JSONArray().also { a -> d.jots.forEach { a.put(JSONObject()
             .put("id", it.id).put("text", it.text).put("at", it.at).put("done", it.done)) } })
         o.put("pendingRating", d.pendingRating ?: JSONObject.NULL)
+        o.put("routines", JSONArray().also { a -> d.routines.forEach { a.put(JSONObject()
+            .put("id", it.id).put("name", it.name).put("taskIds", JSONArray(it.taskIds))
+            .put("doneDate", it.doneDate).put("doneTaskIds", JSONArray(it.doneTaskIds))) } })
         if (withActive && d.active != null) {
             val a = d.active
             o.put("active", JSONObject()
@@ -138,7 +163,7 @@ object Codec {
                 .put("blocks", a.blocks).put("focusMin", a.focusMin).put("earlyBreak", a.earlyBreak)
                 .put("breakMs", a.breakMs).put("rounds", a.rounds).put("round", a.round)
                 .put("longBreakMin", a.longBreakMin).put("nextRound", a.nextRound).put("longBreak", a.longBreak)
-                .put("breakWarned", a.breakWarned))
+                .put("breakWarned", a.breakWarned).put("routineId", a.routineId ?: JSONObject.NULL))
         }
         return o
     }
@@ -189,7 +214,8 @@ object Codec {
                 it.optInt("breakMin"), it.optLong("focusMs"), it.optLong("overtimeMs"), it.optInt("blocks"),
                 it.optInt("focusMin"), it.optBoolean("earlyBreak"), it.optLong("breakMs"),
                 it.optInt("rounds", 0), it.optInt("round", 1).coerceAtLeast(1), it.optInt("longBreakMin", 0),
-                it.optBoolean("nextRound"), it.optBoolean("longBreak"), it.optBoolean("breakWarned"))
+                it.optBoolean("nextRound"), it.optBoolean("longBreak"), it.optBoolean("breakWarned"),
+                if (it.isNull("routineId")) null else it.optString("routineId").ifBlank { null })
         }
         val restored = HashSet<String>()
         o.optJSONArray("restoredDays")?.let { a -> for (i in 0 until a.length()) restored.add(a.getString(i)) }
@@ -204,10 +230,22 @@ object Codec {
         o.optJSONArray("saved").each { saved.add(SavedItem(it.optString("kind"), it.optString("title"), it.optString("why"), it.optString("url"), it.optLong("at"))) }
         val jots = ArrayList<Jot>()
         o.optJSONArray("jots").each { jots.add(Jot(it.optString("id").ifBlank { UUID.randomUUID().toString() }, it.optString("text"), it.optLong("at"), it.optBoolean("done"))) }
+        val routines = ArrayList<Routine>()
+        o.optJSONArray("routines").each { r ->
+            fun ids(key: String): List<String> {
+                val a = r.optJSONArray(key) ?: return emptyList()
+                return (0 until a.length()).mapNotNull { a.optString(it).ifBlank { null } }
+            }
+            routines.add(Routine(
+                r.optString("id").ifBlank { UUID.randomUUID().toString() }, r.optString("name"),
+                ids("taskIds").distinct(), r.optLong("doneDate", 0), ids("doneTaskIds"),
+            ))
+        }
         return Data(
             acc, o.optString("deviceId", fallbackDevice), prefs, blocked, tasks, sessions, days, bbd, active,
             restored, restoreUsed, sleeps, o.optLong("sleepStart", 0), o.optLong("sleepPromptAt", 0), saved,
             jots, if (o.isNull("pendingRating")) null else o.optString("pendingRating").ifBlank { null },
+            routines,
         )
     }
 }
