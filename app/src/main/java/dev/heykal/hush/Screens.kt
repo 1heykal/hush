@@ -523,7 +523,7 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
 
 // ---------------------------------------------------------------- tasks
 
-/** One card shape for Today's Picks and Saved: kind + domain row, serif title, why, bookmark. */
+/** One card shape for Today's Picks and Saved: kind + domain row, serif title, why, share, bookmark. */
 @Composable
 private fun PickCard(kind: String, title: String, why: String, url: String, isSaved: Boolean, onToggleSave: () -> Unit) {
     val c = H.c
@@ -537,6 +537,22 @@ private fun PickCard(kind: String, title: String, why: String, url: String, isSa
                 (android.net.Uri.parse(url).host?.removePrefix("www.") ?: "") + " \u2197",
                 style = T.small, color = c.accent,
             )
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).clickable {
+                    val text = if (why.isBlank()) "$title\n$url" else "$title \u2014 $why\n$url"
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, text)
+                    }
+                    // Straight to WhatsApp when installed; generic chooser otherwise.
+                    val wa = Intent(send).setPackage("com.whatsapp")
+                    runCatching { ctx.startActivity(wa) }
+                        .onFailure { runCatching { ctx.startActivity(Intent.createChooser(send, "Share pick")) } }
+                },
+                contentAlignment = Alignment.Center,
+            ) {
+                Glyph(G.Share, color = c.muted, size = 20.dp)
+            }
             Box(
                 Modifier.size(36.dp).clip(CircleShape).clickable { onToggleSave() },
                 contentAlignment = Alignment.Center,
