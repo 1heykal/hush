@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.widget.Toast
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,7 +23,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalContext
@@ -188,6 +196,18 @@ fun TodayScreen(perms: PermState, fix: Fixes, goTab: (Int) -> Unit, openSettings
                     }, Modifier.fillMaxWidth())
                 }
             } else {
+                if ((!perms.usage || !perms.overlay) && d.blocked.isNotEmpty()) {
+                    HCard(tint = c.claySoft) {
+                        Text("Blocking is not working", style = T.h, color = c.clay)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Hush needs ${listOfNotNull(if (!perms.usage) "usage access" else null, if (!perms.overlay) "display over other apps" else null).joinToString(" and ")} to cover blocked apps in this session.",
+                            style = T.body, color = c.ink,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        HButton("Fix now", { if (!perms.usage) fix.usage() else fix.overlay() }, Modifier.fillMaxWidth())
+                    }
+                }
                 ActiveCard(a, d.blocked.size, d.prefs.defaultBreak)
             }
 
@@ -486,7 +506,9 @@ private fun AppRow(app: AppInfo, on: Boolean, sub: String?, heavy: Boolean, enab
 
 @Composable
 private fun SectionLabel(text: String) {
-    Text(text, style = T.label, color = H.c.muted, modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 2.dp))
+    val c = H.c
+    Text(if (c.style == 7) "> ${text.lowercase()}" else c.cased(text), style = c.labelStyle, color = c.muted,
+        modifier = Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 2.dp))
 }
 
 @Composable
@@ -811,8 +833,8 @@ fun SavedScreen(onBack: () -> Unit) {
 
 // ---------------------------------------------------------------- app icon switcher
 
-val ICON_NAMES = listOf("Classic", "Riso", "Bauhaus", "Garden", "Mono", "Candy")
-private val ICON_ALIASES = listOf("IconClassic", "IconRiso", "IconBauhaus", "IconGarden", "IconMono", "IconCandy")
+val ICON_NAMES = listOf("Classic", "Riso", "Bauhaus", "Garden", "Mono", "Candy", "Midnight", "Sunset", "Forest", "Paper", "Ultraviolet", "Lagoon")
+private val ICON_ALIASES = listOf("IconClassic", "IconRiso", "IconBauhaus", "IconGarden", "IconMono", "IconCandy", "IconMidnight", "IconSunset", "IconForest", "IconPaper", "IconUltraviolet", "IconLagoon")
 
 /** Enable the chosen launcher alias first, then disable the rest, so there is never zero. */
 private fun switchIcon(ctx: android.content.Context, index: Int) {
@@ -829,38 +851,200 @@ private fun switchIcon(ctx: android.content.Context, index: Int) {
     }
 }
 
-/** Mini Compose drawings matching the adaptive-icon vectors. */
+/** Same ring-and-sprout motif, art-directed per style like the adaptive icons (108 grid). */
 @Composable
 private fun IconPreview(index: Int) {
-    val bg = listOf(0xFFF3EFE6, 0xFFF4EDE0, 0xFFF5F0E6, 0xFF16241C, 0xFF101010, 0xFFFFF0F5)[index]
-    Box(
-        Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(Color(bg)),
-        contentAlignment = Alignment.Center,
-    ) {
-        when (index) {
-            0 -> Box(Modifier.size(26.dp).clip(CircleShape).border(3.dp, Color(0xFF2F4A87), CircleShape),
-                contentAlignment = Alignment.BottomCenter) {
-                Box(Modifier.size(9.dp).clip(CircleShape).background(Color(0xFF4F8160)))
+    val bg = listOf(0xFFF3EFE6, 0xFFF4EDE0, 0xFFF5F0E6, 0xFF16241C, 0xFF101010, 0xFFFFF0F5, 0xFF141414, 0xFFE4572E, 0xFF16241C, 0xFFFFFFFF, 0xFF4361EE, 0xFF0E7A94)[index]
+    Box(Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(Color(bg))) {
+        Canvas(Modifier.fillMaxSize()) {
+            val u = size.minDimension / 108f
+            fun o(x: Float, y: Float) = Offset(x * u, y * u)
+            fun ring(color: Color, cx: Float, cy: Float, r: Float, w: Float) =
+                drawCircle(color, r * u, o(cx, cy), style = Stroke(w * u, cap = StrokeCap.Round))
+            fun leaf(color: Color, pts: FloatArray) {
+                val path = Path().apply {
+                    moveTo(pts[0] * u, pts[1] * u)
+                    cubicTo(pts[2] * u, pts[3] * u, pts[4] * u, pts[5] * u, pts[6] * u, pts[7] * u)
+                    cubicTo(pts[8] * u, pts[9] * u, pts[10] * u, pts[11] * u, pts[0] * u, pts[1] * u)
+                    close()
+                }
+                drawPath(path, color)
             }
-            1 -> Box {
-                Text("H", style = T.h.copy(fontWeight = FontWeight.Black), color = Color(0xFFE4572E),
-                    modifier = Modifier.offset(2.dp, 2.dp))
-                Text("H", style = T.h.copy(fontWeight = FontWeight.Black), color = Color(0xFF2B4B9B))
-            }
-            2 -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.size(22.dp).clip(CircleShape).background(Color(0xFFE30613)))
-                Spacer(Modifier.height(3.dp))
-                Box(Modifier.size(width = 24.dp, height = 8.dp).background(Color(0xFF1D4E9E)))
-            }
-            3 -> Box(Modifier.size(width = 20.dp, height = 30.dp)
-                .clip(RoundedCornerShape(topStart = 20.dp, bottomEnd = 20.dp))
-                .border(2.5.dp, Color(0xFF7FA886), RoundedCornerShape(topStart = 20.dp, bottomEnd = 20.dp)))
-            4 -> Text(">_", style = T.h.copy(fontWeight = FontWeight.Bold), color = Color(0xFF9BE15D))
-            else -> Box(Modifier.size(26.dp).clip(CircleShape).background(Color(0xFFFF7BAC)),
-                contentAlignment = Alignment.Center) {
-                Box(Modifier.size(11.dp).clip(CircleShape).background(Color(0xFF7B61C9)))
+            // Standard sprout leaf, as in Classic/Riso.
+            val sprout = floatArrayOf(54f, 72f, 54f, 60f, 58f, 51f, 69f, 47f, 70f, 59f, 65f, 69f)
+            when (index) {
+                0 -> { // Classic: clean ring + sprout
+                    ring(Color(0xFF2F4A87), 54f, 54f, 23f, 5f)
+                    leaf(Color(0xFF4F8160), sprout)
+                    drawLine(Color(0xFF4F8160), o(54f, 74f), o(54f, 58f), 3.5f * u, StrokeCap.Round)
+                }
+                1 -> { // Riso: misregistered orange ring behind blue, orange leaf, blue stem
+                    ring(Color(0xFFE4572E), 57f, 57f, 23f, 5f)
+                    ring(Color(0xFF2B4B9B), 54f, 54f, 23f, 5f)
+                    leaf(Color(0xFFE4572E), sprout)
+                    drawLine(Color(0xFF2B4B9B), o(54f, 74f), o(54f, 58f), 3.5f * u, StrokeCap.Round)
+                }
+                2 -> { // Bauhaus: red/yellow semicircle disc, blue square, cream leaf
+                    drawArc(Color(0xFFE30613), 180f, 180f, true, o(31f, 31f), Size(46f * u, 46f * u))
+                    drawArc(Color(0xFFF5C400), 0f, 180f, true, o(31f, 31f), Size(46f * u, 46f * u))
+                    drawRect(Color(0xFF1D4E9E), o(46f, 46f), Size(16f * u, 16f * u))
+                    leaf(Color(0xFFF5F0E6), floatArrayOf(54f, 66f, 54f, 58f, 57f, 52f, 64f, 49f, 65f, 57f, 61f, 64f))
+                }
+                3 -> { // Garden: thin green outer ring, gold ring, filled leaf with vein
+                    ring(Color(0xFF3E6B4F), 54f, 54f, 30f, 2f)
+                    ring(Color(0xFFE8C25A), 54f, 54f, 23f, 3f)
+                    val gardenLeaf = Path().apply {
+                        moveTo(54f * u, 74f * u)
+                        cubicTo(44f * u, 62f * u, 44f * u, 46f * u, 54f * u, 34f * u)
+                        cubicTo(64f * u, 46f * u, 64f * u, 62f * u, 54f * u, 74f * u)
+                        close()
+                    }
+                    drawPath(gardenLeaf, Color(0xFF7FA886))
+                    drawPath(gardenLeaf, Color(0xFF7FA886), style = Stroke(3f * u))
+                    drawLine(Color(0xFF16241C), o(54f, 72f), o(54f, 38f), 2f * u, StrokeCap.Round)
+                }
+                4 -> { // Mono: pixel/blocky square frame + block sprout, all green
+                    val green = Color(0xFF9BE15D)
+                    drawRect(green, o(38f, 30f), Size(32f * u, 6f * u))
+                    drawRect(green, o(38f, 72f), Size(32f * u, 6f * u))
+                    drawRect(green, o(32f, 36f), Size(6f * u, 36f * u))
+                    drawRect(green, o(70f, 36f), Size(6f * u, 36f * u))
+                    drawRect(green, o(51f, 54f), Size(6f * u, 12f * u))
+                    val blockLeaf = Path().apply {
+                        moveTo(57f * u, 54f * u)
+                        cubicTo(57f * u, 48f * u, 60f * u, 45f * u, 66f * u, 44f * u)
+                        cubicTo(66f * u, 50f * u, 63f * u, 53f * u, 57f * u, 54f * u)
+                        close()
+                    }
+                    drawPath(blockLeaf, green)
+                }
+                5 -> { // Candy: soft pink halo disc, thick pink ring, purple leaf
+                    drawCircle(Color(0xFFFFD6E8), 28f * u, o(54f, 54f))
+                    ring(Color(0xFFFF7BAC), 54f, 54f, 22f, 6f)
+                    leaf(Color(0xFF7B61C9), floatArrayOf(54f, 70f, 54f, 59f, 58f, 51f, 68f, 47f, 69f, 58f, 64f, 67f))
+                    drawLine(Color(0xFF7B61C9), o(54f, 72f), o(54f, 57f), 4f * u, StrokeCap.Round)
+                }
+                else -> { // Spotify-style colorways: same mark, bold swap
+                    val ringC = listOf(0xFFF3EFE6, 0xFFFFF6E5, 0xFFE8C25A, 0xFF111111, 0xFFFFFFFF, 0xFFFFFFFF)[index - 6]
+                    val leafC = listOf(0xFFE8C25A, 0xFFFFF6E5, 0xFF7FA886, 0xFF111111, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF)[index - 6]
+                    ring(Color(ringC), 54f, 54f, 23f, 5f)
+                    leaf(Color(leafC), sprout)
+                    drawLine(Color(leafC), o(54f, 74f), o(54f, 58f), 3.5f * u, StrokeCap.Round)
+                }
             }
         }
+    }
+}
+
+
+/** Mini phone preview of a style: its bg, backdrop motif, title, lines, button. */
+@Composable
+private fun StylePreview(style: Int, dark: Boolean) {
+    val pal = palFor(style, dark)
+    Canvas(Modifier.fillMaxSize()) {
+        val w = size.width; val h = size.height
+        fun x(f: Float) = w * f
+        fun y(f: Float) = h * f
+        // background (Dusk gets its sky gradient)
+        if (style == 6) drawRect(Brush.verticalGradient(
+            if (dark) listOf(Color(0xFF1B2340), Color(0xFF3A2E5C), Color(0xFF7A3B4F))
+            else listOf(Color(0xFFF6DFC8), Color(0xFFE8D8EE))))
+        else drawRect(pal.bg)
+        // backdrop motif, simplified
+        when (style) {
+            1 -> { // Riso halftone patch + offset title bars
+                for (i in 0..5) for (j in 0..3)
+                    drawCircle(pal.accent.copy(alpha = .45f), w * .016f, Offset(x(.68f + i * .055f), y(.05f + j * .04f)))
+                drawRect(pal.clay, Offset(x(.14f), y(.145f)), Size(x(.46f), y(.055f)))
+                drawRect(pal.accent, Offset(x(.11f), y(.13f)), Size(x(.46f), y(.055f)))
+            }
+            2 -> { // Bauhaus semicircle + square
+                drawArc(pal.clay, 180f, 180f, true, Offset(x(.62f), y(.02f)), Size(x(.34f), x(.34f)))
+                drawArc(pal.sun, 0f, 180f, true, Offset(x(.62f), y(.02f)), Size(x(.34f), x(.34f)))
+                drawRect(pal.accent, Offset(x(.11f), y(.30f)), Size(x(.16f), x(.16f)))
+            }
+            3 -> { // Garden concentric arcs
+                for (r in listOf(.34f, .25f, .16f))
+                    drawCircle(pal.moss.copy(alpha = .55f), w * r, Offset(x(1.02f), y(.02f)), style = Stroke(w * .012f))
+                for (r in listOf(.30f, .21f))
+                    drawCircle(pal.moss.copy(alpha = .4f), w * r, Offset(x(-.02f), y(.98f)), style = Stroke(w * .012f))
+            }
+            4 -> { // Broadsheet rules + H
+                drawRect(pal.ink, Offset(x(.11f), y(.07f)), Size(x(.78f), h * .012f))
+                drawRect(pal.ink, Offset(x(.11f), y(.095f)), Size(x(.78f), h * .005f))
+                val hx = x(.74f); val hy = y(.58f); val hw = x(.13f); val hh = y(.17f)
+                drawRect(pal.ink.copy(alpha = .16f), Offset(hx, hy), Size(w * .035f, hh))
+                drawRect(pal.ink.copy(alpha = .16f), Offset(hx + hw, hy), Size(w * .035f, hh))
+                drawRect(pal.ink.copy(alpha = .16f), Offset(hx, hy + hh * .45f), Size(hw + w * .035f, h * .012f))
+            }
+            5 -> { // Swiss red block + grid rules
+                drawRect(pal.accent, Offset(x(.72f), 0f), Size(x(.28f), y(.20f)))
+                drawRect(pal.ink, Offset(x(.11f), y(.07f)), Size(x(.5f), h * .01f))
+                drawRect(pal.ink.copy(alpha = .35f), Offset(x(.11f), y(.24f)), Size(x(.78f), h * .004f))
+            }
+            6 -> { // Dusk glow + stars
+                drawCircle(Color(0xFFFFB37A).copy(alpha = .5f), w * .30f, Offset(x(.86f), y(.14f)))
+                drawCircle(Color(0xFFFFB37A).copy(alpha = .35f), w * .18f, Offset(x(.86f), y(.14f)))
+                if (dark) listOf(.18f to .10f, .4f to .06f, .62f to .16f, .25f to .3f).forEach { (fx, fy) ->
+                    drawCircle(Color.White.copy(alpha = .8f), w * .012f, Offset(x(fx), y(fy)))
+                }
+            }
+            7 -> { // Mono dot grid + $
+                for (i in 0..7) for (j in 0..10)
+                    drawCircle(pal.muted.copy(alpha = .35f), w * .011f, Offset(x(.08f + i * .12f), y(.05f + j * .09f)))
+                drawRect(pal.accent.copy(alpha = .8f), Offset(x(.78f), y(.06f)), Size(w * .03f, y(.13f)))
+                drawArc(pal.accent.copy(alpha = .8f), -90f, 180f, false, Offset(x(.70f), y(.05f)), Size(x(.16f), y(.07f)), style = Stroke(w * .03f))
+                drawArc(pal.accent.copy(alpha = .8f), 90f, 180f, false, Offset(x(.70f), y(.115f)), Size(x(.16f), y(.07f)), style = Stroke(w * .03f))
+            }
+            8 -> { // Candy blobs
+                drawCircle(pal.claySoft, w * .30f, Offset(x(.95f), y(.10f)))
+                drawCircle(pal.accentSoft, w * .34f, Offset(x(.02f), y(.92f)))
+                drawCircle(pal.sunSoft, w * .20f, Offset(x(.92f), y(.72f)))
+            }
+            9 -> { // Desert sun + dunes
+                drawCircle(pal.sun, w * .17f, Offset(x(.80f), y(.15f)))
+                val dune = Path().apply {
+                    moveTo(0f, y(.86f)); quadraticBezierTo(x(.35f), y(.76f), x(.65f), y(.85f))
+                    quadraticBezierTo(x(.85f), y(.90f), w, y(.84f)); lineTo(w, h); lineTo(0f, h); close()
+                }
+                drawPath(dune, pal.sun.copy(alpha = .45f))
+                val dune2 = Path().apply {
+                    moveTo(0f, y(.93f)); quadraticBezierTo(x(.4f), y(.85f), x(.75f), y(.92f))
+                    quadraticBezierTo(x(.9f), y(.95f), w, y(.92f)); lineTo(w, h); lineTo(0f, h); close()
+                }
+                drawPath(dune2, pal.clay.copy(alpha = .35f))
+            }
+            10 -> { // Ocean waves + bubbles
+                for (i in 0..2) {
+                    val base = .80f + i * .07f
+                    val wave = Path().apply {
+                        moveTo(0f, y(base)); quadraticBezierTo(x(.25f), y(base - .05f), x(.5f), y(base))
+                        quadraticBezierTo(x(.75f), y(base + .05f), w, y(base)); lineTo(w, h); lineTo(0f, h); close()
+                    }
+                    drawPath(wave, pal.accent.copy(alpha = .18f + i * .14f))
+                }
+                listOf(.2f to .3f, .85f to .42f, .15f to .58f).forEach { (fx, fy) ->
+                    drawCircle(pal.accent.copy(alpha = .6f), w * .03f, Offset(x(fx), y(fy)), style = Stroke(w * .012f))
+                }
+            }
+        }
+        // title bar + content lines (Riso title already drawn as offset bars)
+        if (style != 1) drawRoundRect(pal.ink, Offset(x(.11f), y(.13f)), Size(x(.44f), y(.055f)), CornerRadius(w * .02f))
+        drawRoundRect(pal.muted.copy(alpha = .75f), Offset(x(.11f), y(.215f)), Size(x(.62f), y(.028f)), CornerRadius(w * .014f))
+        // content card
+        val cardR = when (style) { 2, 4, 5 -> 0f; 7 -> w * .04f; 1 -> w * .05f; 8 -> w * .16f; 3, 6 -> w * .14f; else -> w * .11f }
+        drawRoundRect(pal.surface.copy(alpha = if (style == 3 || style == 6 || style == 10) .92f else 1f),
+            Offset(x(.11f), y(.30f)), Size(x(.78f), y(.34f)), CornerRadius(cardR))
+        if (style == 1 || style == 2 || style == 4 || style == 5)
+            drawRoundRect(pal.ink, Offset(x(.11f), y(.30f)), Size(x(.78f), y(.34f)), CornerRadius(cardR), style = Stroke(w * .018f))
+        drawRoundRect(pal.ink.copy(alpha = .85f), Offset(x(.19f), y(.37f)), Size(x(.5f), y(.04f)), CornerRadius(w * .02f))
+        drawRoundRect(pal.muted.copy(alpha = .7f), Offset(x(.19f), y(.45f)), Size(x(.38f), y(.028f)), CornerRadius(w * .014f))
+        // accent button, shape per style
+        val btnR = when (style) { 2, 4, 5 -> 0f; 7 -> w * .04f; else -> h * .04f }
+        drawRoundRect(pal.accent, Offset(x(.19f), y(.53f)), Size(x(.62f), y(.075f)), CornerRadius(btnR))
+        // bottom lines
+        drawRoundRect(pal.muted.copy(alpha = .55f), Offset(x(.11f), y(.71f)), Size(x(.34f), y(.03f)), CornerRadius(w * .015f))
+        drawRoundRect(pal.muted.copy(alpha = .55f), Offset(x(.55f), y(.71f)), Size(x(.34f), y(.03f)), CornerRadius(w * .015f))
     }
 }
 
@@ -887,55 +1071,64 @@ fun SettingsScreen(perms: PermState, fix: Fixes, onBack: () -> Unit, onExport: (
                 Spacer(Modifier.height(14.dp))
                 Text("Style", style = T.small, color = c.muted)
                 Spacer(Modifier.height(8.dp))
-                STYLE_NAMES.chunked(3).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        row.forEach { name ->
-                            val i = STYLE_NAMES.indexOf(name)
-                            val pal = palFor(i, c.dark)
-                            val on = p.style == i
-                            Column(
-                                Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
-                                    .background(pal.bg)
-                                    .border(if (on) 2.5.dp else 1.dp, if (on) c.accent else c.line, RoundedCornerShape(14.dp))
-                                    .clickable { set { it.copy(style = i) } }
-                                    .padding(vertical = 10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    STYLE_NAMES.forEachIndexed { i, name ->
+                        val on = p.style == i
+                        Column(
+                            Modifier.width(92.dp).clickable { set { it.copy(style = i) } },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Box(
+                                Modifier.width(92.dp).aspectRatio(3f / 4f)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .border(if (on) 2.5.dp else 1.dp, if (on) c.accent else c.line, RoundedCornerShape(16.dp)),
                             ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Box(Modifier.size(14.dp).clip(CircleShape).background(pal.accent))
-                                    Box(Modifier.size(14.dp).clip(CircleShape).background(pal.clay))
-                                    Box(Modifier.size(14.dp).clip(CircleShape).background(pal.sun))
-                                }
-                                Spacer(Modifier.height(6.dp))
-                                Text(name, style = T.label, color = pal.ink, maxLines = 1)
+                                StylePreview(i, c.dark)
+                                if (on) Box(
+                                    Modifier.align(Alignment.TopEnd).padding(6.dp).size(20.dp)
+                                        .clip(CircleShape).background(c.accent),
+                                    contentAlignment = Alignment.Center,
+                                ) { Glyph(G.Check, color = c.onAccent, size = 13.dp, weight = 2.6f) }
                             }
+                            Spacer(Modifier.height(6.dp))
+                            Text(name, style = c.labelStyle, color = if (on) c.ink else c.muted, maxLines = 1)
                         }
-                        repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                     }
-                    Spacer(Modifier.height(8.dp))
                 }
             }
             HCard {
                 Text("App icon", style = T.h, color = c.ink)
                 Text("Pick a launcher icon. The home screen may take a moment to catch up.", style = T.small, color = c.muted)
                 Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     ICON_NAMES.forEachIndexed { i, name ->
                         val on = p.icon == i
-                        Column(
-                            Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
-                                .border(if (on) 2.5.dp else 1.dp, if (on) c.accent else c.line, RoundedCornerShape(14.dp))
+                        Box(
+                            Modifier.width(76.dp).clip(RoundedCornerShape(18.dp)).background(c.surface)
+                                .border(if (on) 2.5.dp else 1.dp, if (on) c.accent else c.line, RoundedCornerShape(18.dp))
                                 .clickable {
                                     set { it.copy(icon = i) }
                                     switchIcon(ctx, i)
                                     Toast.makeText(ctx, "Icon set to $name", Toast.LENGTH_SHORT).show()
                                 }
-                                .padding(vertical = 8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
+                                .padding(vertical = 12.dp),
                         ) {
-                            IconPreview(i)
-                            Spacer(Modifier.height(5.dp))
-                            Text(name, style = T.label, color = c.ink, maxLines = 1)
+                            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                                IconPreview(i)
+                                Spacer(Modifier.height(7.dp))
+                                Text(name, style = c.labelStyle, color = if (on) c.ink else c.muted, maxLines = 1)
+                            }
+                            if (on) Box(
+                                Modifier.align(Alignment.TopEnd).padding(7.dp).size(20.dp)
+                                    .clip(CircleShape).background(c.accent),
+                                contentAlignment = Alignment.Center,
+                            ) { Glyph(G.Check, color = c.onAccent, size = 13.dp, weight = 2.6f) }
                         }
                     }
                 }

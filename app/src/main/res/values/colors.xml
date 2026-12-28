@@ -6,4 +6,7 @@
     <color name="icon_bg_garden">#16241C</color>
     <color name="icon_bg_mono">#101010</color>
     <color name="icon_bg_candy">#FFF0F5</color>
+    <color name="icon_bg_midnight">#141414</color>
+    <color name="icon_bg_forest">#16241C</color>
+    <color name="icon_bg_paper">#FFFFFF</color>
 </resources>

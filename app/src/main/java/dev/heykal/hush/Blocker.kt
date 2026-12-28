@@ -67,28 +67,60 @@ object Guard {
     private var root: View? = null
     private var owner: OverlayOwner? = null
     @Volatile private var shownPkg = ""
+    @Volatile private var healthWarned = false
+    private var excluded: Set<String>? = null   // watch thread only; launcher/systemui/self
 
     /** Watch thread. Cheap no-op unless a session is in a blocking phase with apps selected. */
     fun poll(ctx: Context) {
         val d = Store.data.value
         val a = d.active
-        if (a == null || !a.blocking || d.blocked.isEmpty() || !Perms.usage(ctx)) { watcher = null; return }
+        if (a == null || !a.blocking || d.blocked.isEmpty()) { watcher = null; healthWarned = false; return }
+        // Guard health: never fail silently. Without usage access we cannot see
+        // foreground apps at all; without overlay the card falls back to an
+        // activity MIUI may suppress. Say so, once per session.
+        val usageOk = Perms.usage(ctx)
+        val overlayOk = Perms.overlay(ctx)
+        if (!usageOk || !overlayOk) {
+            if (!healthWarned) {
+                healthWarned = true
+                main.post { Notifier.guardBroken(ctx.applicationContext, usageOk, overlayOk) }
+            }
+            if (!usageOk) { watcher = null; return }
+        } else healthWarned = false
+
         val now = System.currentTimeMillis()
-        val w = watcher
+        val excl = excluded ?: (Apps.ignoredForStats(ctx) + ctx.packageName + "com.android.systemui").also { excluded = it }
+        var w = watcher
         if (w == null) {
-            val fresh = Core.Watcher(now - SEED_MS)
-            fresh.feed(Usage.events(ctx, now - SEED_MS, now))
-            watcher = fresh
-            fresh.fg?.takeIf { it in d.blocked }?.let { pkg -> main.post { hit(ctx.applicationContext, pkg) } }
-            return
+            w = Core.Watcher(now - SEED_MS)
+            w.feed(Usage.events(ctx, now - SEED_MS, now))
+            watcher = w
+        } else {
+            w.feed(Usage.events(ctx, w.from, now))
         }
-        val opened = w.feed(Usage.events(ctx, w.from, now))
-        val fg = w.fg
-        // Re-hit even without a fresh "opened" event if the card isn't up: the overlay can be
-        // torn down by the system mid-session, and the blocked app is still in front.
-        if (fg != null && fg in d.blocked && (fg in opened || shownPkg != fg)) {
-            main.post { hit(ctx.applicationContext, fg) }
+        // Three independent foreground signals; any blocked hit covers. The
+        // incremental watcher alone missed apps already in front / events
+        // MIUI delayed, leaving Reddit usable for a whole session.
+        if (!ctx.getSystemService(android.os.PowerManager::class.java).isInteractive) return
+        val candidates = LinkedHashSet<String>()
+        val fresh = Usage.foreground(ctx, now)
+        if (fresh != null) {
+            // A fresh signal wins over the incremental watcher, whose fg can be
+            // stale (e.g. Reddit) after the user already returned to Hush.
+            candidates.add(fresh)
+        } else {
+            w.fg?.let { candidates.add(it) }
+            // Long-foreground case: no fresh event, but the most recently used
+            // app overall is blocked and nothing newer (Hush/launcher/other
+            // app) took over since, so it is still the one in front.
+            Usage.recentTop(ctx, now)?.first?.let { top ->
+                if (top in d.blocked && w.fg == null) candidates.add(top)
+            }
         }
+        val fg = candidates.firstOrNull { it in d.blocked && it !in excl } ?: return
+        // Re-hit even without a fresh "opened" event if the card isn't up: the
+        // overlay can be torn down by the system mid-session.
+        if (shownPkg != fg) main.post { hit(ctx.applicationContext, fg) }
     }
 
     /** Main thread. */

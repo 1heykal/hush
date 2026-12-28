@@ -23,7 +23,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -100,6 +102,105 @@ fun Glyph(g: G, modifier: Modifier = Modifier, color: Color = H.c.ink, size: Dp 
     }
 }
 
+
+// ---------- per-style backdrop: ornament behind every screen ----------
+
+/**
+ * Structural identity per style, drawn behind content above the bg colour.
+ * Kept in the corners/edges and low-alpha so text stays readable in both modes.
+ * Classic draws nothing.
+ */
+@Composable
+fun StyleBackdrop(modifier: Modifier = Modifier) {
+    val c = H.c
+    if (c.style == 0) return
+    Canvas(modifier.fillMaxSize()) {
+        val w = size.width; val h = size.height
+        fun dp(v: Float) = v.dp.toPx()
+        when (c.style) {
+            1 -> { // Riso: halftone dot patch, top-end
+                for (i in 0 until 7) for (j in 0 until 5)
+                    drawCircle(c.accent.copy(alpha = 0.28f), dp(2.2f), Offset(w - dp(18f + i * 13f), dp(16f + j * 13f)))
+            }
+            2 -> { // Bauhaus: red semicircle + yellow quarter + blue square
+                drawArc(c.clay, 90f, 180f, true, Offset(w - dp(74f), -dp(52f)), Size(dp(104f), dp(104f)))
+                drawArc(c.sun, 90f, 90f, true, Offset(w - dp(52f), -dp(52f)), Size(dp(104f), dp(104f)))
+                drawRect(c.accent.copy(alpha = 0.9f), Offset(dp(20f), dp(96f)), Size(dp(16f), dp(16f)))
+            }
+            3 -> { // Garden: concentric arcs, both corners
+                listOf(150f, 112f, 74f).forEach { r ->
+                    drawCircle(c.moss.copy(alpha = 0.35f), dp(r), Offset(w + dp(30f), -dp(30f)), style = Stroke(dp(1.5f)))
+                    drawCircle(c.moss.copy(alpha = 0.28f), dp(r), Offset(-dp(40f), h + dp(40f)), style = Stroke(dp(1.5f)))
+                }
+            }
+            4 -> { // Broadsheet: faint column rule + oversized H watermark
+                drawLine(c.ink.copy(alpha = 0.10f), Offset(w / 2, 0f), Offset(w / 2, h), dp(1f))
+                drawContext.canvas.nativeCanvas.drawText("H", w - dp(118f), h - dp(36f),
+                    android.graphics.Paint().apply {
+                        color = c.ink.copy(alpha = 0.07f).toArgb(); textSize = dp(190f)
+                        typeface = android.graphics.Typeface.SERIF; isFakeBoldText = true; isAntiAlias = true
+                    })
+            }
+            5 -> { // Swiss: red block top-end, thin grid rules
+                drawRect(c.accent, Offset(w - dp(56f), 0f), Size(dp(56f), dp(14f)))
+                listOf(0.25f, 0.5f, 0.75f).forEach { f ->
+                    drawLine(c.ink.copy(alpha = 0.07f), Offset(w * f, 0f), Offset(w * f, h), dp(1f))
+                }
+                drawLine(c.ink.copy(alpha = 0.12f), Offset(0f, dp(118f)), Offset(w, dp(118f)), dp(1f))
+            }
+            6 -> { // Dusk: gradient sky, warm glow, stars after dark
+                drawRect(Brush.verticalGradient(
+                    if (c.dark) listOf(Color(0xFF1B2340), Color(0xFF3A2E5C), Color(0xFF7A3B4F))
+                    else listOf(Color(0xFFF7E3D3), Color(0xFFF3EAF2), Color(0xFFE4D8EC))))
+                drawCircle(Brush.radialGradient(listOf(c.accent.copy(alpha = 0.45f), Color.Transparent),
+                    Offset(w - dp(50f), dp(90f)), dp(170f)), dp(170f), Offset(w - dp(50f), dp(90f)))
+                if (c.dark) listOf(0.14f to 0.10f, 0.34f to 0.06f, 0.62f to 0.16f, 0.20f to 0.34f, 0.88f to 0.42f, 0.10f to 0.58f)
+                    .forEach { (fx, fy) -> drawCircle(Color.White.copy(alpha = 0.75f), dp(1.4f), Offset(w * fx, h * fy)) }
+            }
+            7 -> { // Mono: faint dot grid + $ watermark
+                var x = dp(18f); while (x < w) { var y = dp(18f); while (y < h) {
+                    drawCircle(c.ink.copy(alpha = 0.10f), dp(1.3f), Offset(x, y)); y += dp(26f) }; x += dp(26f) }
+                drawContext.canvas.nativeCanvas.drawText("$", w - dp(104f), h - dp(40f),
+                    android.graphics.Paint().apply {
+                        color = c.accent.copy(alpha = 0.12f).toArgb(); textSize = dp(170f)
+                        typeface = android.graphics.Typeface.MONOSPACE; isFakeBoldText = true; isAntiAlias = true
+                    })
+            }
+            8 -> { // Candy: soft pastel blobs
+                drawCircle(c.accent.copy(alpha = 0.20f), dp(86f), Offset(w - dp(16f), dp(70f)))
+                drawCircle(c.ice.copy(alpha = 0.22f), dp(104f), Offset(-dp(30f), h - dp(120f)))
+                drawCircle(c.sun.copy(alpha = 0.24f), dp(54f), Offset(w - dp(40f), h - dp(210f)))
+            }
+            9 -> { // Desert: sun disc + dune curves
+                drawCircle(c.sun.copy(alpha = 0.85f), dp(46f), Offset(w - dp(64f), dp(96f)))
+                listOf(0.16f to 0.30f, 0.26f to 0.42f).forEach { (a, lift) ->
+                    val p = Path().apply {
+                        moveTo(0f, h - dp(70f))
+                        quadraticBezierTo(w * 0.35f, h - dp(70f) - h * lift * 0.22f, w * 0.65f, h - dp(58f))
+                        quadraticBezierTo(w * 0.85f, h - dp(50f), w, h - dp(66f))
+                        lineTo(w, h); lineTo(0f, h); close()
+                    }
+                    drawPath(p, c.clay.copy(alpha = a))
+                }
+            }
+            10 -> { // Ocean: layered wave bands + bubbles
+                listOf(0.12f to 120f, 0.20f to 84f, 0.30f to 48f).forEach { (a, base) ->
+                    val p = Path().apply {
+                        moveTo(0f, h - dp(base))
+                        quadraticBezierTo(w * 0.25f, h - dp(base) - dp(26f), w * 0.5f, h - dp(base))
+                        quadraticBezierTo(w * 0.75f, h - dp(base) + dp(26f), w, h - dp(base))
+                        lineTo(w, h); lineTo(0f, h); close()
+                    }
+                    drawPath(p, c.accent.copy(alpha = a))
+                }
+                listOf(0.16f to 0.22f, 0.86f to 0.30f, 0.24f to 0.52f, 0.90f to 0.60f).forEach { (fx, fy) ->
+                    drawCircle(c.ice.copy(alpha = 0.55f), dp(4f), Offset(w * fx, h * fy), style = Stroke(dp(1.4f)))
+                }
+            }
+        }
+    }
+}
+
 // ---------- building blocks ----------
 
 enum class Kind { Primary, Soft, Ghost, Danger }
@@ -123,7 +224,7 @@ val Pal.borderW: Dp get() = when (style) {
 /** Border colour: ink on print styles, quiet line elsewhere. */
 val Pal.edge: Color get() = if (wild || sharp) ink else line
 /** Selected chip fills solid on Riso/Bauhaus; elsewhere it tints. */
-val Pal.chipFill: Boolean get() = style == 1 || style == 2
+val Pal.chipFill: Boolean get() = style == 1 || style == 2 || style == 5
 
 @Composable
 fun HButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, kind: Kind = Kind.Primary, enabled: Boolean = true) {
@@ -143,8 +244,8 @@ fun HButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, ki
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text,
-                style = if (c.wild) T.button.copy(fontWeight = FontWeight.Bold) else T.button,
+                c.cased(text),
+                style = c.buttonStyle,
                 color = if (enabled) fg else c.muted,
             )
         }
@@ -171,7 +272,7 @@ fun HoldButton(text: String, onDone: () -> Unit, modifier: Modifier = Modifier, 
         contentAlignment = Alignment.CenterStart,
     ) {
         Box(Modifier.fillMaxHeight().fillMaxWidth(p.value).background(c.claySoft))
-        Text(if (p.value > 0f) "Keep holding..." else text, style = T.button, color = c.clay, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+        Text(c.cased(if (p.value > 0f) "Keep holding..." else text), style = c.buttonStyle, color = c.clay, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
     }
 }
 
@@ -182,7 +283,7 @@ fun HCard(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, tint: Co
     Box(modifier.fillMaxWidth().then(if (c.wild) Modifier.padding(end = 6.dp, bottom = 6.dp) else Modifier)) {
         if (c.wild) Box(Modifier.matchParentSize().offset(6.dp, 6.dp).clip(shape).background(c.accent))
         Column(
-            Modifier.fillMaxWidth().clip(shape).background(tint ?: c.surface)
+            Modifier.fillMaxWidth().clip(shape).background(tint ?: if (c.style == 3 || c.style == 6 || c.style == 10) c.surface.copy(alpha = 0.92f) else c.surface)
                 .border(c.borderW, c.edge, shape)
                 .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(18.dp),
             content = content,
@@ -201,7 +302,7 @@ fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
         Text(
-            text, style = if (c.wild) T.small.copy(fontWeight = FontWeight.Bold) else T.small,
+            c.cased(text), style = if (c.wild) T.small.copy(fontWeight = FontWeight.Bold) else c.labelStyle.copy(fontSize = T.small.fontSize),
             color = if (selected) (if (c.chipFill) c.onAccent else c.accent) else c.ink,
         )
     }
@@ -216,7 +317,7 @@ fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
                 Modifier.weight(1f).clip(c.pillShape).background(if (i == selected) c.accent else Color.Transparent)
                     .clickable { onSelect(i) }.padding(vertical = 10.dp),
                 contentAlignment = Alignment.Center,
-            ) { Text(o, style = T.small, color = if (i == selected) c.onAccent else c.ink) }
+            ) { Text(c.cased(o), style = c.labelStyle.copy(fontSize = T.small.fontSize), color = if (i == selected) c.onAccent else c.ink) }
         }
     }
 }
@@ -246,7 +347,7 @@ fun Stepper(value: Int, unit: String, onChange: (Int) -> Unit, min: Int, max: In
                 .clickable { typing = true }.padding(horizontal = 10.dp, vertical = 9.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text("$value $unit", style = T.h, color = c.ink, textAlign = TextAlign.Center, maxLines = 1)
+            Text("$value $unit", style = if (c.style == 7) T.h.copy(fontFamily = FontFamily.Monospace) else T.h, color = c.ink, textAlign = TextAlign.Center, maxLines = 1)
         }
         IconBtn(G.Plus, { onChange((value + step).coerceAtMost(max)) })
     }
@@ -286,21 +387,15 @@ fun Header(title: String, sub: String? = null, back: (() -> Unit)? = null, trail
             if (back != null) { IconBtn(G.Back, back); Spacer(Modifier.width(12.dp)) }
             Column(Modifier.weight(1f)) {
                 Box {
-                    if (c.wild) Text(title, style = T.display.copy(fontWeight = FontWeight.Bold),
+                    if (c.wild) Text(title, style = c.displayStyle,
                         color = c.clay, modifier = Modifier.offset(2.5.dp, 2.5.dp))
                     Text(
-                        when (c.style) { 5 -> title.uppercase(); 7 -> title.lowercase(); else -> title },
-                        style = when (c.style) {
-                            1, 4 -> T.display.copy(fontWeight = FontWeight.Bold)
-                            2, 5 -> T.display.copy(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Black)
-                            7 -> T.display.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                            8 -> T.display.copy(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold)
-                            else -> T.display
-                        },
+                        c.cased(title),
+                        style = c.displayStyle,
                         color = if (c.wild) c.accent else c.ink,
                     )
                 }
-                if (sub != null) Text(sub, style = T.small, color = c.muted)
+                if (sub != null) Text(if (c.style == 7) "# $sub".lowercase() else sub, style = c.bodyStyle.copy(fontSize = T.small.fontSize), color = c.muted)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), content = trailing)
         }

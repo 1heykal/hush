@@ -161,6 +161,34 @@ object H {
     val c: Pal @Composable @ReadOnlyComposable get() = LocalPal.current
 }
 
+/** Per-style type: Mono is monospace everywhere, print styles shout in sans, Dusk/Ocean whisper light. */
+val Pal.displayStyle: TextStyle get() = when (style) {
+    1, 4 -> T.display.copy(fontWeight = FontWeight.Bold)                       // Riso, Broadsheet
+    2, 5 -> T.display.copy(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Black, letterSpacing = (-1).sp)
+    6, 10 -> T.display.copy(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Light, letterSpacing = 0.sp)
+    7 -> T.display.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 30.sp)
+    8 -> T.display.copy(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.ExtraBold)
+    else -> T.display                                                          // Classic, Garden, Desert serif
+}
+val Pal.bodyStyle: TextStyle get() = if (style == 7) T.body.copy(fontFamily = FontFamily.Monospace, fontSize = 14.sp) else T.body
+val Pal.labelStyle: TextStyle get() = when (style) {
+    7 -> T.label.copy(fontFamily = FontFamily.Monospace)
+    2, 5 -> T.label.copy(fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+    8 -> T.label.copy(fontWeight = FontWeight.Bold)
+    else -> T.label
+}
+val Pal.buttonStyle: TextStyle get() = when (style) {
+    7 -> T.button.copy(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+    1, 2, 5, 8 -> T.button.copy(fontWeight = FontWeight.Bold)
+    else -> T.button
+}
+/** Case is part of the design: Swiss/Bauhaus shout, Mono types lowercase. */
+fun Pal.cased(text: String): String = when (style) {
+    2, 5 -> text.uppercase()
+    7 -> text.lowercase()
+    else -> text
+}
+
 object T {
     private val serif = FontFamily.Serif
     val num = TextStyle(fontFamily = serif, fontSize = 52.sp, lineHeight = 56.sp, letterSpacing = (-1).sp)

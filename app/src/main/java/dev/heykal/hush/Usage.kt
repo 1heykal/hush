@@ -128,6 +128,38 @@ object Usage {
         return list
     }
 
+    /**
+     * Current foreground package, best effort, two independent sources:
+     * 1) usage events in the last 10s: latest ACTIVITY_RESUMED/MOVE_TO_FOREGROUND (1)
+     *    not cancelled by a later MOVE_TO_BACKGROUND (2) for it or screen-off (16);
+     * 2) usage stats: package with the newest lastTimeUsed, if used within 15s.
+     * MIUI can delay or drop individual events, so neither source is trusted alone.
+     */
+    fun foreground(ctx: Context, now: Long): String? {
+        var fg: String? = null
+        for (e in runCatching { events(ctx, now - 10_000, now) }.getOrDefault(emptyList())) {
+            when (e.type) {
+                1 -> fg = e.pkg
+                2 -> if (fg == e.pkg) fg = null
+                16 -> fg = null
+            }
+        }
+        if (fg != null) return fg
+        val top = recentTop(ctx, now)
+        return top?.takeIf { now - it.second <= 15_000 }?.first
+    }
+
+    /** Most recently used package overall (pkg to lastTimeUsed), or null. */
+    fun recentTop(ctx: Context, now: Long): Pair<String, Long>? {
+        val usm = ctx.getSystemService(UsageStatsManager::class.java) ?: return null
+        val stats = runCatching {
+            usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, now - 2 * 86_400_000L, now)
+        }.getOrNull() ?: return null
+        return stats.filter { it.packageName != null && it.lastTimeUsed > 0 }
+            .maxByOrNull { it.lastTimeUsed }
+            ?.let { it.packageName to it.lastTimeUsed }
+    }
+
     /** Per-app foreground time in [start, end), excluding launcher/system/Hush. */
     fun times(ctx: Context, start: Long, end: Long): Map<String, Long> {
         val ignore = Apps.ignoredForStats(ctx)

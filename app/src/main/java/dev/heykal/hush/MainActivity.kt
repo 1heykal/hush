@@ -172,7 +172,9 @@ private fun Root(host: MainActivity, permTick: Int) {
     }
     BackHandler(enabled = settings || tab != 0) { if (settings) settings = false else tab = 0 }
 
-    Column(Modifier.fillMaxSize().background(c.bg)) {
+    Box(Modifier.fillMaxSize().background(c.bg)) {
+        StyleBackdrop()
+        Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f).statusBarsPadding()) {
             if (settings) SettingsScreen(perms, fix, { settings = false },
                 onExport = { exportLauncher.launch("hush-backup-${LocalDate.now()}.json") },
@@ -185,6 +187,7 @@ private fun Root(host: MainActivity, permTick: Int) {
             }
         }
         if (!settings) BottomBar(tab) { tab = it }
+        }
     }
 }
 
@@ -192,7 +195,7 @@ private fun Root(host: MainActivity, permTick: Int) {
 private fun BottomBar(selected: Int, onSelect: (Int) -> Unit) {
     val c = H.c
     val items = listOf("Today" to G.Focus, "Tasks" to G.Tasks, "Apps" to G.Apps, "Insights" to G.Bars)
-    Column(Modifier.fillMaxWidth().background(c.surface)) {
+    Column(Modifier.fillMaxWidth().background(if (c.style == 3 || c.style == 6 || c.style == 10) c.surface.copy(alpha = 0.92f) else c.surface)) {
         Box(Modifier.fillMaxWidth().height(if (c.wild || c.sharp) 3.dp else 1.dp).background(if (c.wild || c.sharp) c.ink else c.line))
         Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 8.dp)) {
             items.forEachIndexed { i, (label, g) ->
@@ -207,7 +210,7 @@ private fun BottomBar(selected: Int, onSelect: (Int) -> Unit) {
                             .padding(horizontal = 18.dp, vertical = 6.dp),
                     ) { Glyph(g, color = if (on) (if (c.chipFill || c.style == 5) c.onAccent else c.accent) else c.muted, size = 24.dp, weight = if (on) 2.1f else 1.8f) }
                     Spacer(Modifier.height(2.dp))
-                    Text(label, style = T.label, color = if (on) c.ink else c.muted)
+                    Text(c.cased(label), style = c.labelStyle, color = if (on) c.ink else c.muted, maxLines = 1)
                 }
             }
         }

@@ -100,6 +100,7 @@ object Notifier {
 
     const val SLEEP_ID = 3
     const val AWAKE_ID = 4
+    const val GUARD_ID = 6
 
     private fun broadcast(ctx: Context, action: String) = PendingIntent.getBroadcast(
         ctx, action.hashCode(), Intent(ctx, WidgetActionReceiver::class.java).setAction(action),
@@ -136,6 +137,25 @@ object Notifier {
         ctx.getSystemService(NotificationManager::class.java).cancel(AWAKE_ID)
 
     /** Placeholder shown for an instant when the service is started but there is nothing left to run. */
+    /** Blocking cannot work: tell the user instead of silently not blocking. */
+    fun guardBroken(ctx: Context, usageOk: Boolean, overlayOk: Boolean) {
+        setup(ctx)
+        val missing = listOfNotNull(
+            if (!usageOk) "usage access" else null,
+            if (!overlayOk) "display over other apps" else null,
+        ).joinToString(" and ")
+        val n = NotificationCompat.Builder(ctx, SLEEP_CH)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle("Blocking is not working")
+            .setContentText("Hush needs $missing to cover blocked apps. Tap to fix.")
+            .setStyle(NotificationCompat.BigTextStyle().bigText(
+                "Your session is running but Hush cannot cover blocked apps without $missing. Tap to open Hush and enable it."))
+            .setContentIntent(open(ctx)).setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .build()
+        runCatching { ctx.getSystemService(NotificationManager::class.java).notify(GUARD_ID, n) }
+    }
+
     fun idle(ctx: Context): Notification = NotificationCompat.Builder(ctx, SESSION)
         .setSmallIcon(R.drawable.ic_stat).setContentTitle("Hush").build()
 
