@@ -24,14 +24,21 @@ data class Active(
     val focusMin: Int = 0,      // planned focus block length; a fresh block of this size follows an early break
     val earlyBreak: Boolean = false, // current BREAK returns to a new focus block instead of ending the session
     val breakMs: Long = 0,      // break time banked from finished early breaks
+    val rounds: Int = 0,        // cycle mode: total focus rounds, 0 = plain session
+    val round: Int = 1,         // cycle mode: current round, 1-based
+    val longBreakMin: Int = 0,  // cycle mode: break after the last round, then the session ends
+    val nextRound: Boolean = false, // current BREAK follows a finished round: next block is round+1
+    val longBreak: Boolean = false, // current BREAK is the cycle's final long break
 ) {
     val blocking: Boolean get() = phase != Phase.BREAK
     val endsAt: Long get() = if (phaseMs > 0) phaseStart + phaseMs else 0L
+    val cycle: Boolean get() = rounds > 0
 }
 
 data class SessionLog(
     val id: String, val title: String, val start: Long, val end: Long,
     val focusMs: Long, val overtimeMs: Long, val breakMs: Long, val blocks: Int, val open: Boolean,
+    val rating: Int = 0,        // focus rating: 0 unrated, 1 struggled, 2 okay, 3 deep
 )
 
 data class Advance(val active: Active?, val log: SessionLog?, val note: Note)
@@ -42,10 +49,38 @@ object Core {
 
     fun open(title: String, now: Long) = Active(Phase.OPEN, null, title, now, now, 0, 0)
 
+    /** Pomodoro cycle: rounds of focus auto-switch to breaks; a long break ends it. */
+    fun cycle(title: String, taskId: String?, minutes: Int, breakMin: Int, rounds: Int, longBreakMin: Int, now: Long) =
+        Active(
+            Phase.FOCUS, taskId, title, now, now, minutes * 60_000L, breakMin, focusMin = minutes,
+            rounds = rounds.coerceIn(2, 8), round = 1, longBreakMin = longBreakMin.coerceAtLeast(0),
+        )
+
     /** Timer-driven transitions. Idempotent: returns null when nothing is due. */
     fun advance(a: Active, now: Long): Advance? {
         val end = a.phaseStart + a.phaseMs
         return when {
+            // Cycle round done, more rounds left: straight into the break, no overtime wait.
+            // A zero break skips directly to the next round.
+            a.cycle && a.phase == Phase.FOCUS && a.round < a.rounds && now >= end -> Advance(
+                if (a.breakMin > 0) a.copy(
+                    phase = Phase.BREAK, phaseStart = end, phaseMs = a.breakMin * 60_000L,
+                    focusMs = a.focusMs + a.phaseMs, earlyBreak = true, nextRound = true, longBreak = false,
+                ) else a.copy(
+                    phase = Phase.FOCUS, phaseStart = end, phaseMs = a.focusMin * 60_000L,
+                    focusMs = a.focusMs + a.phaseMs, round = a.round + 1, nextRound = false, longBreak = false,
+                ),
+                null, Note.FOCUS_DONE,
+            )
+            // Last round done: the long break, then the session ends and logs the total.
+            a.cycle && a.phase == Phase.FOCUS && a.round >= a.rounds && now >= end ->
+                if (a.longBreakMin > 0) Advance(
+                    a.copy(
+                        phase = Phase.BREAK, phaseStart = end, phaseMs = a.longBreakMin * 60_000L,
+                        focusMs = a.focusMs + a.phaseMs, earlyBreak = false, nextRound = false, longBreak = true,
+                    ),
+                    null, Note.FOCUS_DONE,
+                ) else Advance(null, finish(a.copy(focusMs = a.focusMs + a.phaseMs, phaseMs = 0), end), Note.FOCUS_DONE)
             a.phase == Phase.FOCUS && now >= end -> Advance(
                 a.copy(phase = Phase.OVERTIME, phaseStart = end, phaseMs = 0, focusMs = a.focusMs + a.phaseMs),
                 null, Note.FOCUS_DONE,
@@ -55,6 +90,7 @@ object Core {
                 a.copy(
                     phase = Phase.FOCUS, phaseStart = end, phaseMs = a.focusMin * 60_000L,
                     earlyBreak = false, breakMs = a.breakMs + a.phaseMs,
+                    round = if (a.nextRound) a.round + 1 else a.round, nextRound = false, longBreak = false,
                 ),
                 null, Note.BREAK_DONE,
             )
@@ -86,6 +122,7 @@ object Core {
         val spent = (now - a.phaseStart).coerceIn(0, a.phaseMs)
         return a.copy(
             phase = Phase.BREAK, phaseStart = now, phaseMs = len * 60_000L, earlyBreak = true,
+            nextRound = false, longBreak = false,
             focusMs = a.focusMs + spent,
             focusMin = if (a.focusMin > 0) a.focusMin else (a.phaseMs / 60_000L).toInt(),
         )
@@ -98,6 +135,7 @@ object Core {
         return a.copy(
             phase = Phase.FOCUS, phaseStart = now, phaseMs = a.focusMin * 60_000L,
             earlyBreak = false, breakMs = a.breakMs + spent,
+            round = if (a.nextRound) a.round + 1 else a.round, nextRound = false, longBreak = false,
         )
     }
 
@@ -270,6 +308,43 @@ object Core {
     const val HEAVY_MS = 3_600_000L
     fun usageLine(ms: Long): String = if (ms <= 0) "not opened today" else "${dur(ms)} today"
     fun isHeavy(ms: Long): Boolean = ms >= HEAVY_MS
+
+    // ---- insights: heatmap + focus quality -----------------------------------
+
+    /** Heatmap intensity from focused minutes that day: 0 none .. 4 deep day. */
+    fun heatLevel(focusMin: Long): Int = when {
+        focusMin <= 0 -> 0
+        focusMin < 25 -> 1
+        focusMin < 60 -> 2
+        focusMin < 120 -> 3
+        else -> 4
+    }
+
+    /**
+     * Best 2-hour focus window from rated sessions: (startHour, deepPercent), or null
+     * until at least 5 sessions are rated. Windows are [h, h+2) for h in 0..22 step 2;
+     * ties break toward more samples, then earlier.
+     */
+    fun bestFocusWindow(samples: List<Pair<Int, Int>>): Pair<Int, Int>? {
+        val rated = samples.filter { it.second in 1..3 }
+        if (rated.size < 5) return null
+        var best: Triple<Int, Int, Int>? = null   // startHour, deepPct, count
+        for (h in 0..22 step 2) {
+            val inWin = rated.filter { it.first in h until h + 2 }
+            if (inWin.size < 3) continue
+            val pct = inWin.count { it.second == 3 } * 100 / inWin.size
+            val cur = best
+            if (cur == null || pct > cur.second || (pct == cur.second && inWin.size > cur.third))
+                best = Triple(h, pct, inWin.size)
+        }
+        return best?.let { it.first to it.second }
+    }
+
+    /** Share of rated sessions marked deep, percent; null when nothing is rated. */
+    fun deepPercent(ratings: List<Int>): Int? {
+        val rated = ratings.filter { it in 1..3 }
+        return if (rated.isEmpty()) null else rated.count { it == 3 } * 100 / rated.size
+    }
 
     // ---- formatting --------------------------------------------------------
 

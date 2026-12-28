@@ -8,6 +8,10 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
 import android.os.SystemClock
 import android.view.View
 import android.widget.RemoteViews
@@ -70,6 +74,7 @@ object Widgets {
         each(FocusWidget::class.java) { wide, tall -> focus(c, d, wide, tall) }
         each(StreakWidget::class.java) { wide, _ -> streak(c, d, wide) }
         each(TodayWidget::class.java) { _, _ -> today(c, d) }
+        each(HeatmapWidget::class.java) { _, _ -> heatmap(c, d) }
         if (any) scheduleNext(c)
     }
 
@@ -275,6 +280,66 @@ object Widgets {
         return rv
     }
 
+    // ---------------------------------------------------------------- heatmap
+
+    /**
+     * Last 15 weeks as a bitmap grid (RemoteViews can't draw cells): intensity by focused
+     * minutes via Core.heatLevel, frozen days ice-blue and never filled, today outlined.
+     * Colors come from @color/w_* resources, so values-night gives the dark variant free.
+     */
+    private fun heatmap(c: Context, d: Data): RemoteViews {
+        val rv = RemoteViews(c.packageName, R.layout.w_heatmap)
+        val today = LocalDate.now()
+        val zone = ZoneId.systemDefault()
+        val focusByDay = d.sessions.groupBy { Instant.ofEpochMilli(it.start).atZone(zone).toLocalDate() }
+            .mapValues { (_, v) -> v.sumOf { it.focusMs + it.overtimeMs } }
+        val frozen = d.frozenDays()
+        val weeks = 15
+        val start = today.minusDays((weeks * 7 - 1).toLong())
+
+        fun col(id: Int, alpha: Int = 255): Int {
+            val base = c.getColor(id)
+            return (alpha shl 24) or (base and 0x00FFFFFF)
+        }
+        val levels = intArrayOf(
+            col(R.color.w_line, 140), col(R.color.w_moss_soft),
+            col(R.color.w_moss, 140), col(R.color.w_moss, 204), col(R.color.w_moss),
+        )
+        val ice = col(R.color.w_ice)
+        val ink = col(R.color.w_ink)
+
+        val cell = 28f; val gap = 6f; val radius = 6f
+        val w = (weeks * cell + (weeks - 1) * gap).toInt()
+        val h = (7 * cell + 6 * gap).toInt()
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; strokeWidth = 3f; color = ink
+        }
+        for (wk in 0 until weeks) for (dy in 0 until 7) {
+            val date = start.plusDays((wk * 7 + dy).toLong())
+            if (date.isAfter(today)) continue
+            val x = wk * (cell + gap); val y = dy * (cell + gap)
+            val rect = RectF(x, y, x + cell, y + cell)
+            fill.color = if (date in frozen && (focusByDay[date] ?: 0L) <= 0L) ice
+                else levels[Core.heatLevel((focusByDay[date] ?: 0L) / 60_000)]
+            canvas.drawRoundRect(rect, radius, radius, fill)
+            if (date == today) canvas.drawRoundRect(rect, radius, radius, stroke)
+        }
+        rv.setImageViewBitmap(R.id.w_grid, bmp)
+
+        val n = Core.streak(d.sessionDays(), frozen, today)
+        val t0 = Usage.dayStart(today)
+        val focused = d.sessions.filter { it.start >= t0 }.sumOf { it.focusMs + it.overtimeMs }
+        rv.setTextViewText(
+            R.id.w_sub,
+            (if (n == 0) "no streak yet" else "$n day streak") + " - " + Core.dur(focused) + " focused today",
+        )
+        rv.setOnClickPendingIntent(R.id.w_root, open(c, 3))   // Insights, where the full year grid lives
+        return rv
+    }
+
     // ---------------------------------------------------------------- scheduling
 
     /** One alarm: 18:00 (streak "at risk") if that's still ahead, otherwise midnight (new day). */
@@ -306,6 +371,7 @@ open class HushWidget : AppWidgetProvider() {
 class FocusWidget : HushWidget()
 class StreakWidget : HushWidget()
 class TodayWidget : HushWidget()
+class HeatmapWidget : HushWidget()
 
 /** Taps from widget buttons. Not exported: only our own PendingIntents reach it. */
 class WidgetActionReceiver : BroadcastReceiver() {

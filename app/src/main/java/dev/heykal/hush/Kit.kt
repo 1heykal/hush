@@ -89,6 +89,8 @@ enum class G(val d: String) {
     Lock("M6,11 h12 v9 h-12 z M8.5,11 V8 a3.5,3.5 0 0 1 7,0 v3"),
     Bell("M6,17 h12 l-1.5,-2 V10.5 a4.5,4.5 0 0 0 -9,0 V15 z M10.5,20 h3"),
     Bookmark("M7,4 h10 v16 l-5,-3.5 L7,20 z"),
+    Pencil("M4,20 l1,-4 L16.5,4.5 a2.1,2.1 0 0,1 3,3 L8,19 z M14.5,6.5 l3,3"),
+    Close("M6,6 L18,18 M18,6 L6,18"),
 }
 
 @Composable

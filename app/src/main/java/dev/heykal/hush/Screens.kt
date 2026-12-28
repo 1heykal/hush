@@ -117,8 +117,14 @@ fun TodayScreen(perms: PermState, fix: Fixes, goTab: (Int) -> Unit, openSettings
     var minutes by rememberSaveable { mutableIntStateOf(if (d.prefs.draftMinutes > 0) d.prefs.draftMinutes else d.prefs.defaultFocus) }
     var breakMinutes by rememberSaveable { mutableIntStateOf(if (d.prefs.draftBreak >= 0) d.prefs.draftBreak else d.prefs.defaultBreak) }
     var open by rememberSaveable { mutableStateOf(d.prefs.draftOpen) }
+    var cycle by rememberSaveable { mutableStateOf(d.prefs.draftCycle) }
+    var rounds by rememberSaveable { mutableIntStateOf(d.prefs.draftRounds.coerceIn(2, 8)) }
+    var longBreak by rememberSaveable { mutableIntStateOf(d.prefs.draftLongBreak) }
     fun saveDraft() = Store.update {
-        it.copy(prefs = it.prefs.copy(draftOpen = open, draftMinutes = minutes, draftBreak = breakMinutes, draftTaskId = sel))
+        it.copy(prefs = it.prefs.copy(
+            draftOpen = open, draftMinutes = minutes, draftBreak = breakMinutes, draftTaskId = sel,
+            draftCycle = cycle, draftRounds = rounds, draftLongBreak = longBreak,
+        ))
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -165,6 +171,33 @@ fun TodayScreen(perms: PermState, fix: Fixes, goTab: (Int) -> Unit, openSettings
                         Spacer(Modifier.height(6.dp))
                         Text("Tap a number to type exact minutes.", style = T.small, color = c.muted)
                     }
+                    if (!open) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Pomodoro cycles", style = T.body, color = c.ink)
+                                Text("Rounds auto-switch; long break at the end", style = T.small, color = c.muted)
+                            }
+                            Switch(cycle, { cycle = it; saveDraft() }, colors = switchColors())
+                        }
+                        if (cycle) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Rounds", style = T.body, color = c.muted, modifier = Modifier.weight(1f))
+                                Stepper(rounds, "rounds", { rounds = it; saveDraft() }, 2, 8, step = 1)
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Long break", style = T.body, color = c.muted, modifier = Modifier.weight(1f))
+                                Stepper(longBreak, "min", { longBreak = it; saveDraft() }, 0, 120)
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                "$rounds rounds · ${minutes}m focus · ${if (breakMinutes > 0) breakMinutes else d.prefs.defaultBreak}m break · long break ${longBreak}m",
+                                style = T.small, color = c.accent,
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(10.dp))
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -179,6 +212,7 @@ fun TodayScreen(perms: PermState, fix: Fixes, goTab: (Int) -> Unit, openSettings
                         !perms.usage -> "Allow usage access first"
                         d.blocked.isEmpty() -> "Choose apps to block"
                         open -> "Block until I resume"
+                        cycle -> "Start cycle · $rounds rounds"
                         else -> "Start $minutes min focus"
                     }
                     HButton(label, {
@@ -189,8 +223,15 @@ fun TodayScreen(perms: PermState, fix: Fixes, goTab: (Int) -> Unit, openSettings
                             else -> {
                                 if (!perms.notif) fix.notifications()
                                 val t = d.tasks.firstOrNull { it.id == sel }
-                                if (open) Engine.startOpen(ctx, t?.title ?: "Focus")
-                                else Engine.startFocus(ctx, t, t?.title ?: "Focus", minutes, breakMinutes)
+                                when {
+                                    open -> Engine.startOpen(ctx, t?.title ?: "Focus")
+                                    cycle -> Engine.startCycle(
+                                        ctx, t, t?.title ?: "Focus", minutes,
+                                        if (breakMinutes > 0) breakMinutes else d.prefs.defaultBreak,
+                                        rounds, longBreak,
+                                    )
+                                    else -> Engine.startFocus(ctx, t, t?.title ?: "Focus", minutes, breakMinutes)
+                                }
                             }
                         }
                     }, Modifier.fillMaxWidth())
@@ -210,6 +251,10 @@ fun TodayScreen(perms: PermState, fix: Fixes, goTab: (Int) -> Unit, openSettings
                 }
                 ActiveCard(a, d.blocked.size, d.prefs.defaultBreak)
             }
+
+            val pendingLog = d.pendingRating?.let { id -> d.sessions.firstOrNull { it.id == id && it.rating == 0 } }
+            if (a == null && pendingLog != null) RatingCard(pendingLog)
+            if (d.jots.any { !it.done }) ParkedCard(d.jots)
 
             // stats
             val tot = usage?.today?.values?.sum() ?: 0L
@@ -288,10 +333,91 @@ private fun SleepCard(d: Data, perms: PermState, fix: Fixes) {
 }
 
 @Composable
+private fun JotDialog(onDone: () -> Unit) {
+    val c = H.c
+    var text by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDone, containerColor = c.surface, titleContentColor = c.ink, textContentColor = c.muted,
+        title = { Text("Park it", style = T.title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    text, { text = it.take(200) }, singleLine = true,
+                    label = { Text("Distraction") }, placeholder = { Text("Reply to Omar about referral") },
+                    shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth(),
+                )
+                Text("Written down, out of your head. It waits under the timer.", style = T.small, color = c.muted)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { Engine.addJot(text); onDone() }, enabled = text.isNotBlank()) {
+                Text("Park it", color = c.accent)
+            }
+        },
+        dismissButton = { TextButton(onClick = onDone) { Text("Cancel", color = c.muted) } },
+    )
+}
+
+/** Parked distractions: visible during the session and after, until checked off. */
+@Composable
+private fun ParkedCard(jots: List<Jot>) {
+    val c = H.c
+    val open = jots.filter { !it.done }
+    if (open.isEmpty()) return
+    HCard {
+        Text("PARKED FOR LATER", style = T.label, color = c.clay)
+        Spacer(Modifier.height(6.dp))
+        open.forEach { j ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(28.dp).clip(CircleShape).border(1.5.dp, c.moss, CircleShape)
+                        .clickable { Engine.toggleJot(j.id) },
+                    contentAlignment = Alignment.Center,
+                ) { Glyph(G.Check, color = c.moss, size = 15.dp, weight = 2.4f) }
+                Spacer(Modifier.width(10.dp))
+                Text(j.text, style = T.body, color = c.ink, modifier = Modifier.weight(1f))
+                Box(
+                    Modifier.size(32.dp).clip(CircleShape).clickable { Engine.deleteJot(j.id) },
+                    contentAlignment = Alignment.Center,
+                ) { Glyph(G.Close, color = c.muted, size = 15.dp) }
+            }
+        }
+    }
+}
+
+/** One-tap focus rating for the session that just ended. Skip is always there. */
+@Composable
+private fun RatingCard(log: SessionLog) {
+    val c = H.c
+    HCard {
+        Text("Session done", style = T.title, color = c.ink)
+        Spacer(Modifier.height(4.dp))
+        Text("${Core.dur(log.focusMs + log.overtimeMs)} focused · ${log.blocks} resisted", style = T.small, color = c.muted)
+        Spacer(Modifier.height(12.dp))
+        Text("How deep was it?", style = T.body, color = c.ink)
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            listOf("Struggled" to 1, "Okay" to 2, "Deep" to 3).forEach { (label, value) ->
+                Box(Modifier.weight(1f)) {
+                    HButton(label, { Engine.rateSession(log.id, value) }, Modifier.fillMaxWidth(),
+                        if (value == 3) Kind.Primary else Kind.Soft)
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = { Engine.dismissRating() }) { Text("Skip", color = c.muted) }
+        }
+    }
+}
+
+@Composable
 private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
     val breakLen = when { a.breakMin > 0 -> a.breakMin; defaultBreak > 0 -> defaultBreak; else -> 5 }
     val c = H.c
     val ctx = LocalContext.current
+    var jotOpen by remember { mutableStateOf(false) }
+    if (jotOpen) JotDialog { jotOpen = false }
     val now by rememberNow()
     val elapsed = now - a.phaseStart
     val remaining = a.endsAt - now
@@ -316,11 +442,41 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
                 }
             }
         }
+        if (a.cycle) {
+            Spacer(Modifier.height(12.dp))
+            Row(
+                Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                for (i in 1..a.rounds) {
+                    val done = i < a.round || (i == a.round && (a.longBreak || a.nextRound))
+                    Box(
+                        Modifier.size(12.dp).clip(CircleShape)
+                            .background(if (done) c.moss else Color.Transparent)
+                            .border(2.dp, c.moss, CircleShape),
+                    )
+                    if (i < a.rounds) Spacer(Modifier.width(8.dp))
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                when {
+                    a.longBreak -> "Long break · cycle complete"
+                    a.nextRound -> "Round ${a.round} of ${a.rounds} done · round ${a.round + 1} next"
+                    else -> "Round ${a.round} of ${a.rounds}"
+                },
+                style = T.small, color = c.muted, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
+            )
+        }
         if (a.phase == Phase.BREAK) {
             Text(clock, style = T.num, color = c.ink, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
             Text(
-                if (a.earlyBreak) "Apps are open. A fresh ${a.focusMin} min focus block starts when this ends."
-                else "Apps are open. Stretch, drink water.",
+                when {
+                    a.longBreak -> "Cycle done. Apps are open; the session ends when this does."
+                    a.nextRound -> "Apps are open. Round ${a.round + 1} starts when this ends and apps lock again."
+                    a.earlyBreak -> "Apps are open. A fresh ${a.focusMin} min focus block starts when this ends."
+                    else -> "Apps are open. Stretch, drink water."
+                },
                 style = T.body, color = c.muted, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
             )
         } else {
@@ -333,6 +489,7 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
         Spacer(Modifier.height(16.dp))
         when (a.phase) {
             Phase.FOCUS -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                HButton("Jot a distraction", { jotOpen = true }, Modifier.fillMaxWidth(), Kind.Ghost)
                 HButton("Break now · $breakLen min", { Engine.earlyBreak(ctx) }, Modifier.fillMaxWidth(), Kind.Soft)
                 Text(
                     "Time so far counts as focused. After the break, a fresh ${if (a.focusMin > 0) a.focusMin else (a.phaseMs / 60_000).toInt()} min block starts and apps lock again.",
@@ -340,15 +497,21 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
                 )
                 HoldButton("Hold to end early", { Engine.finish(ctx) }, Modifier.fillMaxWidth())
             }
-            Phase.OPEN -> HoldButton("Hold to resume my apps", { Engine.finish(ctx) }, Modifier.fillMaxWidth())
-            Phase.OVERTIME -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (a.breakMin > 0) HButton("${a.breakMin} min break", { Engine.toBreak(ctx) }, Modifier.weight(1f), Kind.Soft)
-                HButton("Finish", { Engine.finish(ctx) }, Modifier.weight(1f))
+            Phase.OPEN -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                HButton("Jot a distraction", { jotOpen = true }, Modifier.fillMaxWidth(), Kind.Ghost)
+                HoldButton("Hold to resume my apps", { Engine.finish(ctx) }, Modifier.fillMaxWidth())
+            }
+            Phase.OVERTIME -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                HButton("Jot a distraction", { jotOpen = true }, Modifier.fillMaxWidth(), Kind.Ghost)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (a.breakMin > 0) HButton("${a.breakMin} min break", { Engine.toBreak(ctx) }, Modifier.weight(1f), Kind.Soft)
+                    HButton("Finish", { Engine.finish(ctx) }, Modifier.weight(1f))
+                }
             }
             Phase.BREAK -> if (a.earlyBreak) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                HButton("Start focus now", { Engine.skipBreak(ctx) }, Modifier.weight(1f))
+                HButton(if (a.nextRound) "Start round ${a.round + 1} now" else "Start focus now", { Engine.skipBreak(ctx) }, Modifier.weight(1f))
                 HButton("Finish", { Engine.finish(ctx) }, Modifier.weight(1f), Kind.Ghost)
-            } else HButton("Skip break", { Engine.finish(ctx) }, Modifier.fillMaxWidth(), Kind.Ghost)
+            } else HButton(if (a.longBreak) "End session" else "Skip break", { Engine.finish(ctx) }, Modifier.fillMaxWidth(), Kind.Ghost)
         }
     }
 }
@@ -742,6 +905,7 @@ fun InsightsScreen(perms: PermState) {
                     Text("$restoresLeft of ${Core.RESTORES_PER_MONTH} streak restores left this month.", style = T.small, color = c.muted)
                 }
             }
+            HeatmapCard(d)
             if (topToday.isNotEmpty()) HCard {
                 Text("Most used today", style = T.h, color = c.ink)
                 Spacer(Modifier.height(10.dp))
@@ -788,6 +952,80 @@ fun InsightsScreen(perms: PermState) {
         },
         dismissButton = { TextButton(onClick = { confirmRestore = false }) { Text("Cancel", color = c.muted) } },
     )
+}
+
+/**
+ * GitHub-style year grid (last 26 weeks): intensity by focused minutes per day.
+ * Frozen days stay ice-blue and are never filled with focus data; today is outlined.
+ * Best-window/deep lines appear only once enough sessions are rated.
+ */
+@Composable
+private fun HeatmapCard(d: Data) {
+    val c = H.c
+    val zone = ZoneId.systemDefault()
+    val today = LocalDate.now()
+    val focusByDay = remember(d.sessions) {
+        d.sessions.groupBy { Instant.ofEpochMilli(it.start).atZone(zone).toLocalDate() }
+            .mapValues { (_, v) -> v.sumOf { it.focusMs + it.overtimeMs } }
+    }
+    val frozen = d.frozenDays()
+    val weeks = 26
+    // Column = week (oldest first), row = weekday Mon..Sun; last column ends today.
+    val start = today.minusDays((weeks * 7 - 1).toLong())
+    val levels = listOf(c.line.copy(alpha = 0.55f), c.mossSoft, c.moss.copy(alpha = 0.55f), c.moss.copy(alpha = 0.8f), c.moss)
+    val samples = d.sessions.filter { it.rating in 1..3 }
+        .map { Instant.ofEpochMilli(it.start).atZone(zone).hour to it.rating }
+    val best = Core.bestFocusWindow(samples)
+    val deepPct = Core.deepPercent(d.sessions.map { it.rating })
+
+    HCard {
+        Text("Your year in focus", style = T.h, color = c.ink)
+        Spacer(Modifier.height(12.dp))
+        Canvas(Modifier.fillMaxWidth().height(104.dp)) {
+            val gap = 3.dp.toPx()
+            val cell = (size.width - gap * (weeks - 1)) / weeks
+            for (wk in 0 until weeks) for (dy in 0 until 7) {
+                val date = start.plusDays((wk * 7 + dy).toLong())
+                if (date.isAfter(today)) continue
+                val x = wk * (cell + gap); val y = dy * (cell + gap)
+                val col = if (date in frozen && (focusByDay[date] ?: 0L) <= 0L) c.ice
+                    else levels[Core.heatLevel((focusByDay[date] ?: 0L) / 60_000)]
+                drawRoundRect(col, Offset(x, y), Size(cell, cell), CornerRadius(2.dp.toPx(), 2.dp.toPx()))
+                if (date == today) drawRoundRect(
+                    c.ink, Offset(x, y), Size(cell, cell), CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+                    style = Stroke(1.5.dp.toPx()),
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Less", style = T.small, color = c.muted)
+            Spacer(Modifier.width(6.dp))
+            levels.forEach { col ->
+                Box(Modifier.size(10.dp).clip(RoundedCornerShape(2.dp)).background(col))
+                Spacer(Modifier.width(3.dp))
+            }
+            Text("More", style = T.small, color = c.muted)
+            Spacer(Modifier.weight(1f))
+            Glyph(G.Snow, color = c.ice, size = 13.dp)
+            Spacer(Modifier.width(4.dp))
+            Text("Frozen", style = T.small, color = c.ice)
+        }
+        if (best != null || deepPct != null) {
+            Spacer(Modifier.height(12.dp))
+            if (best != null) {
+                val fmt = { h: Int -> java.time.LocalTime.of(h, 0).format(DateTimeFormatter.ofPattern("h a")).lowercase() }
+                Text("Best focus window", style = T.body, color = c.ink)
+                Text("${fmt(best.first)}–${fmt((best.first + 2) % 24)} · deep ${best.second}% of rated sessions there",
+                    style = T.small, color = c.moss)
+            }
+            if (deepPct != null) Text("$deepPct% of rated sessions were deep.", style = T.small, color = c.muted)
+        } else {
+            Spacer(Modifier.height(8.dp))
+            Text("Rate sessions after they end and your best focus window shows up here.",
+                style = T.small, color = c.muted)
+        }
+    }
 }
 
 @Composable

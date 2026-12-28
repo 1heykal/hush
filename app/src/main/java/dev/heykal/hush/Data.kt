@@ -25,8 +25,12 @@ data class Prefs(
     val draftMinutes: Int = 0,          // 0 = not set yet, use defaultFocus
     val draftBreak: Int = -1,           // -1 = not set yet, use defaultBreak
     val draftTaskId: String? = null,
+    val draftCycle: Boolean = false,    // Today setup: Pomodoro cycle mode
+    val draftRounds: Int = 4,           // cycle rounds, 2..8
+    val draftLongBreak: Int = 15,       // cycle long break minutes
 )
 data class SavedItem(val kind: String, val title: String, val why: String, val url: String, val at: Long)
+data class Jot(val id: String, val text: String, val at: Long, val done: Boolean = false)  // parked distraction
 data class DayStat(val screenMs: Long, val top: Map<String, Long>)
 data class SleepLog(val start: Long, val end: Long) {
     val ms: Long get() = (end - start).coerceAtLeast(0)
@@ -48,6 +52,8 @@ data class Data(
     val sleepStart: Long = 0,           // running sleep tracking since this epoch ms, 0 = not tracking
     val sleepPromptAt: Long = 0,        // last "are you awake?" prompt, for the 30 min cooldown
     val saved: List<SavedItem> = emptyList(),  // bookmarks: read-later, untouched by suggestions file changes
+    val jots: List<Jot> = emptyList(),          // parked distractions, checked off after the session
+    val pendingRating: String? = null,          // session id awaiting a Struggled/Okay/Deep rating
 )
 
 /** Sleep counts toward the morning you wake up on: last night shows on today. */
@@ -94,7 +100,9 @@ object Codec {
             .put("defaultFocus", d.prefs.defaultFocus).put("defaultBreak", d.prefs.defaultBreak)
             .put("graphMode", d.prefs.graphMode).put("graphRange", d.prefs.graphRange)
             .put("draftOpen", d.prefs.draftOpen).put("draftMinutes", d.prefs.draftMinutes)
-            .put("draftBreak", d.prefs.draftBreak).put("draftTaskId", d.prefs.draftTaskId ?: JSONObject.NULL))
+            .put("draftBreak", d.prefs.draftBreak).put("draftTaskId", d.prefs.draftTaskId ?: JSONObject.NULL)
+            .put("draftCycle", d.prefs.draftCycle).put("draftRounds", d.prefs.draftRounds)
+            .put("draftLongBreak", d.prefs.draftLongBreak))
         o.put("blocked", JSONArray(d.blocked.toList()))
         o.put("tasks", JSONArray().also { a -> d.tasks.forEach { a.put(JSONObject()
             .put("id", it.id).put("title", it.title).put("focusMin", it.focusMin)
@@ -102,7 +110,7 @@ object Codec {
         o.put("sessions", JSONArray().also { a -> d.sessions.forEach { a.put(JSONObject()
             .put("id", it.id).put("title", it.title).put("start", it.start).put("end", it.end)
             .put("focusMs", it.focusMs).put("overtimeMs", it.overtimeMs).put("breakMs", it.breakMs)
-            .put("blocks", it.blocks).put("open", it.open)) } })
+            .put("blocks", it.blocks).put("open", it.open).put("rating", it.rating)) } })
         o.put("days", JSONObject().also { m -> d.days.forEach { (k, v) -> m.put(k, JSONObject()
             .put("screenMs", v.screenMs)
             .put("top", JSONObject().also { t -> v.top.forEach { (p, ms) -> t.put(p, ms) } })) } })
@@ -113,6 +121,9 @@ object Codec {
         o.put("sleepStart", d.sleepStart).put("sleepPromptAt", d.sleepPromptAt)
         o.put("saved", JSONArray().also { a -> d.saved.forEach { a.put(JSONObject()
             .put("kind", it.kind).put("title", it.title).put("why", it.why).put("url", it.url).put("at", it.at)) } })
+        o.put("jots", JSONArray().also { a -> d.jots.forEach { a.put(JSONObject()
+            .put("id", it.id).put("text", it.text).put("at", it.at).put("done", it.done)) } })
+        o.put("pendingRating", d.pendingRating ?: JSONObject.NULL)
         if (withActive && d.active != null) {
             val a = d.active
             o.put("active", JSONObject()
@@ -120,7 +131,8 @@ object Codec {
                 .put("startedAt", a.startedAt).put("phaseStart", a.phaseStart).put("phaseMs", a.phaseMs)
                 .put("breakMin", a.breakMin).put("focusMs", a.focusMs).put("overtimeMs", a.overtimeMs)
                 .put("blocks", a.blocks).put("focusMin", a.focusMin).put("earlyBreak", a.earlyBreak)
-                .put("breakMs", a.breakMs))
+                .put("breakMs", a.breakMs).put("rounds", a.rounds).put("round", a.round)
+                .put("longBreakMin", a.longBreakMin).put("nextRound", a.nextRound).put("longBreak", a.longBreak))
         }
         return o
     }
@@ -137,20 +149,23 @@ object Codec {
             p.optInt("theme", d0.theme).let { if (it == 3) 1 else it },
             if (p.has("style")) p.optInt("style", 0).coerceIn(0, 10)
             else if (p.optBoolean("wild", p.optInt("theme", 0) == 3)) 1 else 0,
-            p.optInt("icon", 0).coerceIn(0, 5),
+            p.optInt("icon", 0).coerceIn(0, 11),
             p.optString("focusTone", d0.focusTone), p.optString("breakTone", d0.breakTone),
             p.optInt("defaultFocus", d0.defaultFocus), p.optInt("defaultBreak", d0.defaultBreak),
             p.optInt("graphMode", d0.graphMode), p.optInt("graphRange", d0.graphRange),
             p.optBoolean("draftOpen", d0.draftOpen), p.optInt("draftMinutes", d0.draftMinutes),
             p.optInt("draftBreak", d0.draftBreak),
             if (p.isNull("draftTaskId")) null else p.optString("draftTaskId").ifBlank { null },
+            p.optBoolean("draftCycle", d0.draftCycle),
+            p.optInt("draftRounds", d0.draftRounds).coerceIn(2, 8),
+            p.optInt("draftLongBreak", d0.draftLongBreak).coerceIn(0, 120),
         )
         val blocked = HashSet<String>()
         o.optJSONArray("blocked")?.let { a -> for (i in 0 until a.length()) blocked.add(a.getString(i)) }
         val tasks = ArrayList<Task>()
         o.optJSONArray("tasks").each { tasks.add(Task(it.getString("id"), it.getString("title"), it.optInt("focusMin", 30), it.optInt("breakMin", 5), it.optLong("updatedAt"))) }
         val sessions = ArrayList<SessionLog>()
-        o.optJSONArray("sessions").each { sessions.add(SessionLog(it.getString("id"), it.optString("title"), it.optLong("start"), it.optLong("end"), it.optLong("focusMs"), it.optLong("overtimeMs"), it.optLong("breakMs"), it.optInt("blocks"), it.optBoolean("open"))) }
+        o.optJSONArray("sessions").each { sessions.add(SessionLog(it.getString("id"), it.optString("title"), it.optLong("start"), it.optLong("end"), it.optLong("focusMs"), it.optLong("overtimeMs"), it.optLong("breakMs"), it.optInt("blocks"), it.optBoolean("open"), it.optInt("rating", 0).coerceIn(0, 3))) }
         val days = HashMap<String, DayStat>()
         o.optJSONObject("days")?.let { m -> m.keys().forEach { k ->
             val v = m.getJSONObject(k)
@@ -164,7 +179,9 @@ object Codec {
             Active(Phase.valueOf(it.getString("phase")), if (it.isNull("taskId")) null else it.getString("taskId"),
                 it.optString("title"), it.getLong("startedAt"), it.getLong("phaseStart"), it.getLong("phaseMs"),
                 it.optInt("breakMin"), it.optLong("focusMs"), it.optLong("overtimeMs"), it.optInt("blocks"),
-                it.optInt("focusMin"), it.optBoolean("earlyBreak"), it.optLong("breakMs"))
+                it.optInt("focusMin"), it.optBoolean("earlyBreak"), it.optLong("breakMs"),
+                it.optInt("rounds", 0), it.optInt("round", 1).coerceAtLeast(1), it.optInt("longBreakMin", 0),
+                it.optBoolean("nextRound"), it.optBoolean("longBreak"))
         }
         val restored = HashSet<String>()
         o.optJSONArray("restoredDays")?.let { a -> for (i in 0 until a.length()) restored.add(a.getString(i)) }
@@ -177,9 +194,12 @@ object Codec {
         }
         val saved = ArrayList<SavedItem>()
         o.optJSONArray("saved").each { saved.add(SavedItem(it.optString("kind"), it.optString("title"), it.optString("why"), it.optString("url"), it.optLong("at"))) }
+        val jots = ArrayList<Jot>()
+        o.optJSONArray("jots").each { jots.add(Jot(it.optString("id").ifBlank { UUID.randomUUID().toString() }, it.optString("text"), it.optLong("at"), it.optBoolean("done"))) }
         return Data(
             acc, o.optString("deviceId", fallbackDevice), prefs, blocked, tasks, sessions, days, bbd, active,
             restored, restoreUsed, sleeps, o.optLong("sleepStart", 0), o.optLong("sleepPromptAt", 0), saved,
+            jots, if (o.isNull("pendingRating")) null else o.optString("pendingRating").ifBlank { null },
         )
     }
 }

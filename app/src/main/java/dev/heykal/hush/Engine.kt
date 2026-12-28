@@ -63,11 +63,16 @@ object Notifier {
     )
 
     fun session(ctx: Context, a: Active): Notification {
+        val roundTag = if (a.cycle) " · Round ${a.round} of ${a.rounds}" else ""
         val (head, sub) = when (a.phase) {
-            Phase.FOCUS -> "Focusing" to a.title
+            Phase.FOCUS -> "Focusing$roundTag" to a.title
             Phase.OVERTIME -> "Overtime" to "${a.title} - still blocking"
-            Phase.BREAK -> "Break" to if (a.earlyBreak) "Apps are open. A fresh ${a.focusMin} min focus block starts when the timer ends."
-                else "Apps are open. Back to it when the timer ends."
+            Phase.BREAK -> (if (a.longBreak) "Long break" else "Break") + roundTag to when {
+                a.longBreak -> "Cycle done. Apps are open; the session ends when the timer does."
+                a.nextRound -> "Apps are open. Round ${a.round + 1} of ${a.rounds} starts when the timer ends."
+                a.earlyBreak -> "Apps are open. A fresh ${a.focusMin} min focus block starts when the timer ends."
+                else -> "Apps are open. Back to it when the timer ends."
+            }
             Phase.OPEN -> "Blocking" to "${a.title} - until you resume"
         }
         val b = NotificationCompat.Builder(ctx, SESSION)
@@ -183,6 +188,9 @@ object Engine {
 
     fun startOpen(ctx: Context, title: String) = begin(ctx, Core.open(title.ifBlank { "Focus" }, now()))
 
+    fun startCycle(ctx: Context, task: Task?, title: String, minutes: Int, breakMin: Int, rounds: Int, longBreakMin: Int) =
+        begin(ctx, Core.cycle(title.ifBlank { "Focus" }, task?.id, minutes, breakMin, rounds, longBreakMin, now()))
+
     fun toBreak(ctx: Context) {
         val a = active ?: return
         Core.toBreak(a, now())?.let { begin(ctx, it) }
@@ -225,9 +233,40 @@ object Engine {
     fun finish(ctx: Context) {
         val a = active ?: return
         val log = Core.finish(a, now())
-        Store.update { it.copy(sessions = (it.sessions + log).takeLast(2000), active = null) }
+        Store.update {
+            it.copy(
+                sessions = (it.sessions + log).takeLast(2000), active = null,
+                pendingRating = if (log.focusMs >= 60_000) log.id else it.pendingRating,
+            )
+        }
         sync(ctx)
     }
+
+    /** One-tap focus rating for the just-finished session; dismissing just clears the prompt. */
+    fun rateSession(sessionId: String, rating: Int) {
+        Store.update { d ->
+            d.copy(
+                sessions = d.sessions.map { if (it.id == sessionId) it.copy(rating = rating.coerceIn(1, 3)) else it },
+                pendingRating = if (d.pendingRating == sessionId) null else d.pendingRating,
+            )
+        }
+    }
+
+    fun dismissRating() = Store.update { it.copy(pendingRating = null) }
+
+    // ---- parked distractions --------------------------------------------------
+
+    fun addJot(text: String) {
+        val t = text.trim()
+        if (t.isEmpty()) return
+        Store.update { it.copy(jots = (it.jots + Jot(java.util.UUID.randomUUID().toString(), t, now())).takeLast(200)) }
+    }
+
+    fun toggleJot(id: String) =
+        Store.update { d -> d.copy(jots = d.jots.map { if (it.id == id) it.copy(done = !it.done) else it }) }
+
+    fun deleteJot(id: String) =
+        Store.update { d -> d.copy(jots = d.jots.filterNot { it.id == id }) }
 
     // ---- sleep ------------------------------------------------------------------
 
@@ -285,13 +324,33 @@ object Engine {
         sleepTick(ctx)
         val a = active ?: return
         val adv = Core.advance(a, now()) ?: return
-        Store.update { d -> d.copy(active = adv.active, sessions = adv.log?.let { d.sessions + it } ?: d.sessions) }
+        Store.update { d ->
+            d.copy(
+                active = adv.active,
+                sessions = adv.log?.let { (d.sessions + it).takeLast(2000) } ?: d.sessions,
+                pendingRating = adv.log?.takeIf { it.focusMs >= 60_000 }?.id ?: d.pendingRating,
+            )
+        }
         val p = Store.data.value.prefs
+        val next = adv.active
         when (adv.note) {
-            Note.FOCUS_DONE -> Notifier.alert(ctx, p.focusTone, "Focus complete",
-                if (a.breakMin > 0) "Overtime is running. Take your ${a.breakMin} min break or finish." else "Overtime is running. Finish when you're ready.")
+            Note.FOCUS_DONE -> Notifier.alert(ctx, p.focusTone,
+                if (a.cycle) "Round ${a.round} of ${a.rounds} done" else "Focus complete",
+                when {
+                    next == null -> "Cycle complete. Nice work."
+                    a.cycle && next.phase == Phase.BREAK && next.longBreak -> "Long break: ${a.longBreakMin} min, apps open."
+                    a.cycle && next.phase == Phase.BREAK -> "Break: ${a.breakMin} min, apps open. Round ${a.round + 1} after."
+                    a.cycle -> "Round ${next.round} of ${a.rounds} started. Apps blocked again."
+                    a.breakMin > 0 -> "Overtime is running. Take your ${a.breakMin} min break or finish."
+                    else -> "Overtime is running. Finish when you're ready."
+                })
             Note.BREAK_DONE -> Notifier.alert(ctx, p.breakTone, "Break's over",
-                if (a.earlyBreak) "New ${a.focusMin} min focus block started. Apps blocked again." else "Ready for another round?")
+                when {
+                    next == null -> "Ready for another round?"
+                    a.cycle && a.nextRound -> "Round ${next.round} of ${a.rounds} started. Apps blocked again."
+                    a.earlyBreak -> "New ${a.focusMin} min focus block started. Apps blocked again."
+                    else -> "Ready for another round?"
+                })
         }
         sync(ctx)
     }
