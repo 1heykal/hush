@@ -29,6 +29,7 @@ data class Active(
     val longBreakMin: Int = 0,  // cycle mode: break after the last round, then the session ends
     val nextRound: Boolean = false, // current BREAK follows a finished round: next block is round+1
     val longBreak: Boolean = false, // current BREAK is the cycle's final long break
+    val breakWarned: Boolean = false, // 1-minute warning already fired for the current BREAK
 ) {
     val blocking: Boolean get() = phase != Phase.BREAK
     val endsAt: Long get() = if (phaseMs > 0) phaseStart + phaseMs else 0L
@@ -65,7 +66,7 @@ object Core {
             a.cycle && a.phase == Phase.FOCUS && a.round < a.rounds && now >= end -> Advance(
                 if (a.breakMin > 0) a.copy(
                     phase = Phase.BREAK, phaseStart = end, phaseMs = a.breakMin * 60_000L,
-                    focusMs = a.focusMs + a.phaseMs, earlyBreak = true, nextRound = true, longBreak = false,
+                    focusMs = a.focusMs + a.phaseMs, earlyBreak = true, nextRound = true, longBreak = false, breakWarned = false,
                 ) else a.copy(
                     phase = Phase.FOCUS, phaseStart = end, phaseMs = a.focusMin * 60_000L,
                     focusMs = a.focusMs + a.phaseMs, round = a.round + 1, nextRound = false, longBreak = false,
@@ -77,7 +78,7 @@ object Core {
                 if (a.longBreakMin > 0) Advance(
                     a.copy(
                         phase = Phase.BREAK, phaseStart = end, phaseMs = a.longBreakMin * 60_000L,
-                        focusMs = a.focusMs + a.phaseMs, earlyBreak = false, nextRound = false, longBreak = true,
+                        focusMs = a.focusMs + a.phaseMs, earlyBreak = false, nextRound = false, longBreak = true, breakWarned = false,
                     ),
                     null, Note.FOCUS_DONE,
                 ) else Advance(null, finish(a.copy(focusMs = a.focusMs + a.phaseMs, phaseMs = 0), end), Note.FOCUS_DONE)
@@ -102,7 +103,7 @@ object Core {
     fun toBreak(a: Active, now: Long): Active? {
         if (a.phase != Phase.OVERTIME || a.breakMin <= 0) return null
         return a.copy(
-            phase = Phase.BREAK, phaseStart = now, phaseMs = a.breakMin * 60_000L, earlyBreak = false,
+            phase = Phase.BREAK, phaseStart = now, phaseMs = a.breakMin * 60_000L, earlyBreak = false, breakWarned = false,
             overtimeMs = a.overtimeMs + (now - a.phaseStart).coerceAtLeast(0),
         )
     }
@@ -121,7 +122,7 @@ object Core {
         }
         val spent = (now - a.phaseStart).coerceIn(0, a.phaseMs)
         return a.copy(
-            phase = Phase.BREAK, phaseStart = now, phaseMs = len * 60_000L, earlyBreak = true,
+            phase = Phase.BREAK, phaseStart = now, phaseMs = len * 60_000L, earlyBreak = true, breakWarned = false,
             nextRound = false, longBreak = false,
             focusMs = a.focusMs + spent,
             focusMin = if (a.focusMin > 0) a.focusMin else (a.phaseMs / 60_000L).toInt(),
@@ -138,6 +139,17 @@ object Core {
             round = if (a.nextRound) a.round + 1 else a.round, nextRound = false, longBreak = false,
         )
     }
+
+    const val BREAK_WARN_MS = 60_000L
+
+    /**
+     * The 1-minute warning is due: in a break longer than a minute, not yet warned for
+     * this break, and the end is within the next minute (but not already past it — that
+     * is advance()'s job). Fires late-but-once if the process was dead at the crossing.
+     */
+    fun breakWarningDue(a: Active, now: Long): Boolean =
+        a.phase == Phase.BREAK && !a.breakWarned && a.phaseMs > BREAK_WARN_MS &&
+            a.endsAt - now in 1..BREAK_WARN_MS
 
     fun finish(a: Active, now: Long): SessionLog {
         val spent = (now - a.phaseStart).coerceAtLeast(0)

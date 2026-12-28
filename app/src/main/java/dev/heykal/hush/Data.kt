@@ -10,7 +10,11 @@ import java.time.LocalDate
 import java.util.UUID
 import java.util.concurrent.Executors
 
-data class Task(val id: String, val title: String, val focusMin: Int, val breakMin: Int, val updatedAt: Long)
+data class Task(
+    val id: String, val title: String, val focusMin: Int, val breakMin: Int, val updatedAt: Long,
+    val rounds: Int = 0,        // Pomodoro cycles: total rounds, 0 = plain preset
+    val longBreakMin: Int = 15, // cycle long break after the last round
+)
 data class Prefs(
     val theme: Int = 0,                 // mode: 0 system, 1 light, 2 dark
     val style: Int = 0,                 // style axis, independent of mode (0 Classic .. 10 Ocean)
@@ -106,7 +110,8 @@ object Codec {
         o.put("blocked", JSONArray(d.blocked.toList()))
         o.put("tasks", JSONArray().also { a -> d.tasks.forEach { a.put(JSONObject()
             .put("id", it.id).put("title", it.title).put("focusMin", it.focusMin)
-            .put("breakMin", it.breakMin).put("updatedAt", it.updatedAt)) } })
+            .put("breakMin", it.breakMin).put("updatedAt", it.updatedAt)
+            .put("rounds", it.rounds).put("longBreakMin", it.longBreakMin)) } })
         o.put("sessions", JSONArray().also { a -> d.sessions.forEach { a.put(JSONObject()
             .put("id", it.id).put("title", it.title).put("start", it.start).put("end", it.end)
             .put("focusMs", it.focusMs).put("overtimeMs", it.overtimeMs).put("breakMs", it.breakMs)
@@ -132,7 +137,8 @@ object Codec {
                 .put("breakMin", a.breakMin).put("focusMs", a.focusMs).put("overtimeMs", a.overtimeMs)
                 .put("blocks", a.blocks).put("focusMin", a.focusMin).put("earlyBreak", a.earlyBreak)
                 .put("breakMs", a.breakMs).put("rounds", a.rounds).put("round", a.round)
-                .put("longBreakMin", a.longBreakMin).put("nextRound", a.nextRound).put("longBreak", a.longBreak))
+                .put("longBreakMin", a.longBreakMin).put("nextRound", a.nextRound).put("longBreak", a.longBreak)
+                .put("breakWarned", a.breakWarned))
         }
         return o
     }
@@ -163,7 +169,9 @@ object Codec {
         val blocked = HashSet<String>()
         o.optJSONArray("blocked")?.let { a -> for (i in 0 until a.length()) blocked.add(a.getString(i)) }
         val tasks = ArrayList<Task>()
-        o.optJSONArray("tasks").each { tasks.add(Task(it.getString("id"), it.getString("title"), it.optInt("focusMin", 30), it.optInt("breakMin", 5), it.optLong("updatedAt"))) }
+        o.optJSONArray("tasks").each { tasks.add(Task(it.getString("id"), it.getString("title"), it.optInt("focusMin", 30), it.optInt("breakMin", 5), it.optLong("updatedAt"),
+            it.optInt("rounds", 0).let { r -> if (r <= 0) 0 else r.coerceIn(2, 8) },
+            it.optInt("longBreakMin", 15).coerceIn(0, 120))) }
         val sessions = ArrayList<SessionLog>()
         o.optJSONArray("sessions").each { sessions.add(SessionLog(it.getString("id"), it.optString("title"), it.optLong("start"), it.optLong("end"), it.optLong("focusMs"), it.optLong("overtimeMs"), it.optLong("breakMs"), it.optInt("blocks"), it.optBoolean("open"), it.optInt("rating", 0).coerceIn(0, 3))) }
         val days = HashMap<String, DayStat>()
@@ -181,7 +189,7 @@ object Codec {
                 it.optInt("breakMin"), it.optLong("focusMs"), it.optLong("overtimeMs"), it.optInt("blocks"),
                 it.optInt("focusMin"), it.optBoolean("earlyBreak"), it.optLong("breakMs"),
                 it.optInt("rounds", 0), it.optInt("round", 1).coerceAtLeast(1), it.optInt("longBreakMin", 0),
-                it.optBoolean("nextRound"), it.optBoolean("longBreak"))
+                it.optBoolean("nextRound"), it.optBoolean("longBreak"), it.optBoolean("breakWarned"))
         }
         val restored = HashSet<String>()
         o.optJSONArray("restoredDays")?.let { a -> for (i in 0 until a.length()) restored.add(a.getString(i)) }

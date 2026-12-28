@@ -323,7 +323,27 @@ object Engine {
     fun tick(ctx: Context) {
         sleepTick(ctx)
         val a = active ?: return
-        val adv = Core.advance(a, now()) ?: return
+        val now = now()
+        val adv = Core.advance(a, now)
+        if (adv == null) {
+            // 1 minute left on a break: warn once, then re-lock happens at the end as usual.
+            if (Core.breakWarningDue(a, now)) {
+                Store.update { d ->
+                    val cur = d.active
+                    if (cur != null && cur.phase == Phase.BREAK && cur.endsAt == a.endsAt)
+                        d.copy(active = cur.copy(breakWarned = true)) else d
+                }
+                Notifier.alert(ctx, Store.data.value.prefs.breakTone, "Break ends in 1 minute",
+                    when {
+                        a.longBreak -> "The session ends when the timer does."
+                        a.cycle && a.nextRound -> "Round ${a.round + 1} of ${a.rounds} starts soon. Apps will close."
+                        a.earlyBreak -> "A fresh ${a.focusMin} min focus block starts soon. Apps will close."
+                        else -> "The session ends when the timer does."
+                    })
+                sync(ctx)   // move the backup alarm from the warning point to the break end
+            }
+            return
+        }
         Store.update { d ->
             d.copy(
                 active = adv.active,
@@ -374,8 +394,18 @@ object Engine {
             return
         }
         runCatching { ContextCompat.startForegroundService(ctx, Intent(ctx, FocusService::class.java)) }
-        alarm(ctx, a?.endsAt ?: 0)
+        alarm(ctx, a?.let { alarmAt(it) } ?: 0)
         Widgets.refresh(ctx)
+    }
+
+    /**
+     * Next moment tick() must run even if the service is dead: the 1-minute break warning
+     * point while it is still ahead, otherwise the phase end.
+     */
+    private fun alarmAt(a: Active): Long {
+        val warnAt = a.endsAt - Core.BREAK_WARN_MS
+        return if (a.phase == Phase.BREAK && !a.breakWarned && a.phaseMs > Core.BREAK_WARN_MS && warnAt > now())
+            warnAt else a.endsAt
     }
 
     // Backup for when the service gets killed by battery managers (looking at you, MIUI).

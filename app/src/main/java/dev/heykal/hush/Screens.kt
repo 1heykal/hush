@@ -155,7 +155,12 @@ fun TodayScreen(perms: PermState, fix: Fixes, goTab: (Int) -> Unit, openSettings
                     Spacer(Modifier.height(16.dp))
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Chip("Quick", sel == null) { sel = null; saveDraft() }
-                        d.tasks.forEach { t -> Chip(t.title, sel == t.id) { sel = t.id; minutes = t.focusMin; breakMinutes = t.breakMin; saveDraft() } }
+                        d.tasks.forEach { t -> Chip(t.title, sel == t.id) {
+                            sel = t.id; minutes = t.focusMin; breakMinutes = t.breakMin
+                            cycle = t.rounds > 0
+                            if (t.rounds > 0) { rounds = t.rounds; longBreak = t.longBreakMin }
+                            saveDraft()
+                        } }
                     }
                     Spacer(Modifier.height(14.dp))
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -518,6 +523,33 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
 
 // ---------------------------------------------------------------- tasks
 
+/** One card shape for Today's Picks and Saved: kind + domain row, serif title, why, bookmark. */
+@Composable
+private fun PickCard(kind: String, title: String, why: String, url: String, isSaved: Boolean, onToggleSave: () -> Unit) {
+    val c = H.c
+    val ctx = LocalContext.current
+    HCard(onClick = {
+        runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))) }
+    }) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(kind, style = T.label, color = c.accent, modifier = Modifier.weight(1f))
+            Text(
+                (android.net.Uri.parse(url).host?.removePrefix("www.") ?: "") + " \u2197",
+                style = T.small, color = c.accent,
+            )
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).clickable { onToggleSave() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Glyph(G.Bookmark, color = if (isSaved) c.accent else c.muted, size = 20.dp, filled = isSaved)
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(title, style = T.h, color = c.ink)
+        if (why.isNotBlank()) Text(why, style = T.small, color = c.muted)
+    }
+}
+
 @Composable
 fun TasksScreen(onStarted: () -> Unit) {
     val c = H.c
@@ -542,31 +574,12 @@ fun TasksScreen(onStarted: () -> Unit) {
                 }
             }
             items(Daily.recs(ctx, picksRefresh), key = { it.kind }) { r ->
-                HCard(onClick = {
-                    runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(r.url))) }
-                }) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(r.kind, style = T.label, color = c.accent, modifier = Modifier.weight(1f))
-                        Text(
-                            android.net.Uri.parse(r.url).host?.removePrefix("www.") + " \u2197",
-                            style = T.small, color = c.accent,
-                        )
-                        val isSaved = d.saved.any { it.url == r.url }
-                        Box(
-                            Modifier.size(36.dp).clip(CircleShape).clickable {
-                                Store.update { s ->
-                                    if (isSaved) s.copy(saved = s.saved.filterNot { it.url == r.url })
-                                    else s.copy(saved = listOf(SavedItem(r.kind, r.title, r.why, r.url, System.currentTimeMillis())) + s.saved)
-                                }
-                            },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Glyph(G.Bookmark, color = if (isSaved) c.accent else c.muted, size = 20.dp, filled = isSaved)
-                        }
+                val isSaved = d.saved.any { it.url == r.url }
+                PickCard(r.kind, r.title, r.why, r.url, isSaved) {
+                    Store.update { s ->
+                        if (isSaved) s.copy(saved = s.saved.filterNot { it.url == r.url })
+                        else s.copy(saved = listOf(SavedItem(r.kind, r.title, r.why, r.url, System.currentTimeMillis())) + s.saved)
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Text(r.title, style = T.h, color = c.ink)
-                    Text(r.why, style = T.small, color = c.muted)
                 }
             }
             item(key = "tasks_head") { SectionLabel("YOUR TASKS") }
@@ -578,7 +591,11 @@ fun TasksScreen(onStarted: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(t.title, style = T.h, color = c.ink)
-                            Text("${t.focusMin} min focus - ${if (t.breakMin > 0) "${t.breakMin} min break" else "no break"}", style = T.small, color = c.muted)
+                            Text(
+                                if (t.rounds > 0) "${t.focusMin}m focus · ${if (t.breakMin > 0) t.breakMin else d.prefs.defaultBreak}m break · ${t.rounds} rounds"
+                                else "${t.focusMin} min focus - ${if (t.breakMin > 0) "${t.breakMin} min break" else "no break"}",
+                                style = T.small, color = c.muted,
+                            )
                         }
                         Box(
                             Modifier.size(46.dp).clip(CircleShape).background(c.accent).clickable {
@@ -586,7 +603,14 @@ fun TasksScreen(onStarted: () -> Unit) {
                                     d.active != null -> Toast.makeText(ctx, "A session is already running", Toast.LENGTH_SHORT).show()
                                     d.blocked.isEmpty() -> Toast.makeText(ctx, "Choose apps to block first", Toast.LENGTH_SHORT).show()
                                     !Perms.overlay(ctx) || !Perms.usage(ctx) -> Toast.makeText(ctx, "Allow display over apps and usage access first (Today tab)", Toast.LENGTH_SHORT).show()
-                                    else -> { Engine.startFocus(ctx, t, t.title, t.focusMin, t.breakMin); onStarted() }
+                                    else -> {
+                                        if (t.rounds > 0) Engine.startCycle(
+                                            ctx, t, t.title, t.focusMin,
+                                            if (t.breakMin > 0) t.breakMin else d.prefs.defaultBreak,
+                                            t.rounds, t.longBreakMin,
+                                        ) else Engine.startFocus(ctx, t, t.title, t.focusMin, t.breakMin)
+                                        onStarted()
+                                    }
                                 }
                             },
                             contentAlignment = Alignment.Center,
@@ -613,20 +637,39 @@ private fun TaskEditor(task: Task?, defFocus: Int, defBreak: Int, onSave: (Task)
     var title by remember { mutableStateOf(task?.title ?: "") }
     var focus by remember { mutableIntStateOf(task?.focusMin ?: defFocus) }
     var brk by remember { mutableIntStateOf(task?.breakMin ?: defBreak) }
+    var cycle by remember { mutableStateOf((task?.rounds ?: 0) > 0) }
+    var rounds by remember { mutableIntStateOf((task?.rounds ?: 4).coerceIn(2, 8)) }
+    var longBreak by remember { mutableIntStateOf(task?.longBreakMin ?: 15) }
     AlertDialog(
         onDismissRequest = onDismiss, containerColor = c.surface, titleContentColor = c.ink, textContentColor = c.ink,
         title = { Text(if (task == null) "New task" else "Edit task", style = T.title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 OutlinedTextField(title, { title = it }, singleLine = true, label = { Text("Title") }, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
                 Row(verticalAlignment = Alignment.CenterVertically) { Text("Focus", Modifier.weight(1f), style = T.body); Stepper(focus, "min", { focus = it }, 1, 480) }
                 Row(verticalAlignment = Alignment.CenterVertically) { Text("Break", Modifier.weight(1f), style = T.body); Stepper(brk, "min", { brk = it }, 0, 180) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Pomodoro cycles", style = T.body, color = c.ink)
+                        Text("Rounds auto-switch; long break at the end", style = T.small, color = c.muted)
+                    }
+                    Switch(cycle, { cycle = it }, colors = switchColors())
+                }
+                if (cycle) {
+                    Row(verticalAlignment = Alignment.CenterVertically) { Text("Rounds", Modifier.weight(1f), style = T.body); Stepper(rounds, "rounds", { rounds = it }, 2, 8, step = 1) }
+                    Row(verticalAlignment = Alignment.CenterVertically) { Text("Long break", Modifier.weight(1f), style = T.body); Stepper(longBreak, "min", { longBreak = it }, 0, 120) }
+                    Text("$rounds rounds · ${focus}m focus · ${if (brk > 0) brk else defBreak}m break · long break ${longBreak}m", style = T.small, color = c.accent)
+                }
                 Text("Tap a number to type exact minutes, like 33 focus and 7 break.", style = T.small, color = c.muted)
-                Text("When focus ends, blocking carries on as overtime until you take your break or finish.", style = T.small, color = c.muted)
+                Text(
+                    if (cycle) "Each round blocks, breaks unlock, and the long break ends the cycle."
+                    else "When focus ends, blocking carries on as overtime until you take your break or finish.",
+                    style = T.small, color = c.muted,
+                )
             }
         },
         confirmButton = {
-            TextButton(onClick = { if (title.isNotBlank()) onSave(Task(task?.id ?: UUID.randomUUID().toString(), title.trim(), focus, brk, System.currentTimeMillis())) }) {
+            TextButton(onClick = { if (title.isNotBlank()) onSave(Task(task?.id ?: UUID.randomUUID().toString(), title.trim(), focus, brk, System.currentTimeMillis(), if (cycle) rounds else 0, longBreak)) }) {
                 Text("Save", color = c.accent)
             }
         },
@@ -1045,24 +1088,8 @@ fun SavedScreen(onBack: () -> Unit) {
         }
         LazyColumn(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items(d.saved, key = { it.url }) { r ->
-                HCard(onClick = {
-                    runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(r.url))) }
-                }) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(r.kind, style = T.label, color = c.accent, modifier = Modifier.weight(1f))
-                        Box(
-                            Modifier.size(36.dp).clip(CircleShape).clickable {
-                                Store.update { s -> s.copy(saved = s.saved.filterNot { it.url == r.url }) }
-                            },
-                            contentAlignment = Alignment.Center,
-                        ) { Text("\u2715", style = T.body, color = c.muted) }
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text(r.title, style = T.h, color = c.ink)
-                    Text(
-                        (android.net.Uri.parse(r.url).host?.removePrefix("www.") ?: "") + " \u2197",
-                        style = T.small, color = c.muted,
-                    )
+                PickCard(r.kind, r.title, r.why, r.url, isSaved = true) {
+                    Store.update { s -> s.copy(saved = s.saved.filterNot { it.url == r.url }) }
                 }
             }
         }
