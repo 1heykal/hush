@@ -34,14 +34,19 @@ data class Prefs(
     val draftLongBreak: Int = 15,       // cycle long break minutes
 )
 /**
- * A daily routine: an ordered set of tasks (with their cycles). Done marks belong to
- * one day only — [doneDate] is that epoch day; any other day reads as all unchecked,
- * so the routine renews itself every morning with no reset job.
+ * A routine: an ordered set of tasks (with their cycles) scheduled on [days]
+ * (ISO weekdays, 1 = Mon .. 7 = Sun; all seven by default, so different routines
+ * can own different days and some days have none). Done marks belong to one day
+ * only — [doneDate] is that epoch day; any other day reads as all unchecked,
+ * so the routine renews itself every scheduled morning with no reset job.
  */
 data class Routine(
     val id: String, val name: String, val taskIds: List<String> = emptyList(),
     val doneDate: Long = 0, val doneTaskIds: List<String> = emptyList(),
+    val days: Set<Int> = Core.ALL_DAYS,
 ) {
+    fun scheduledOn(date: LocalDate): Boolean = Core.routineOnDay(days, date.dayOfWeek.value)
+
     fun doneOn(epochDay: Long): Set<String> =
         if (doneDate == epochDay) doneTaskIds.toSet() else emptySet()
 
@@ -153,7 +158,8 @@ object Codec {
         o.put("pendingRating", d.pendingRating ?: JSONObject.NULL)
         o.put("routines", JSONArray().also { a -> d.routines.forEach { a.put(JSONObject()
             .put("id", it.id).put("name", it.name).put("taskIds", JSONArray(it.taskIds))
-            .put("doneDate", it.doneDate).put("doneTaskIds", JSONArray(it.doneTaskIds))) } })
+            .put("doneDate", it.doneDate).put("doneTaskIds", JSONArray(it.doneTaskIds))
+            .put("days", JSONArray(it.days.filter { d -> d in 1..7 }.sorted()))) } })
         if (withActive && d.active != null) {
             val a = d.active
             o.put("active", JSONObject()
@@ -236,9 +242,14 @@ object Codec {
                 val a = r.optJSONArray(key) ?: return emptyList()
                 return (0 until a.length()).mapNotNull { a.optString(it).ifBlank { null } }
             }
+            // Missing "days" (older saves/backups) means every day; an explicit
+            // array is taken as-is, filtered to real weekdays.
+            val days = r.optJSONArray("days")?.let { a ->
+                (0 until a.length()).map { a.optInt(it) }.filter { it in 1..7 }.toSet()
+            } ?: Core.ALL_DAYS
             routines.add(Routine(
                 r.optString("id").ifBlank { UUID.randomUUID().toString() }, r.optString("name"),
-                ids("taskIds").distinct(), r.optLong("doneDate", 0), ids("doneTaskIds"),
+                ids("taskIds").distinct(), r.optLong("doneDate", 0), ids("doneTaskIds"), days,
             ))
         }
         return Data(

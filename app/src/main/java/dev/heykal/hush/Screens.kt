@@ -609,9 +609,18 @@ fun TasksScreen(onStarted: () -> Unit) {
                 }
             }
             if (d.routines.isEmpty()) item(key = "routines_empty") {
-                Text("A routine is a set of tasks that renews every day. Tap New routine to build one.", style = T.body, color = c.muted)
+                Text("A routine is a set of tasks for chosen weekdays, renewing each scheduled morning. Tap New routine to build one.", style = T.body, color = c.muted)
             }
-            items(d.routines, key = { "routine_" + it.id }) { r ->
+            // Today's routines lead; off-day ones sit muted under "Not today",
+            // still editable (and startable), labelled with their days.
+            val (routinesToday, routinesOff) = d.routines.partition { it.scheduledOn(LocalDate.now()) }
+            items(routinesToday, key = { "routine_" + it.id }) { r ->
+                RoutineCard(r, d, onStart = { t -> startTask(t, r.id) }, onEdit = { editingRoutine = r })
+            }
+            if (routinesOff.isNotEmpty()) item(key = "routines_off_head") {
+                Text(if (c.style == 7) "> not today" else c.cased("NOT TODAY"), style = c.labelStyle, color = c.muted, modifier = Modifier.padding(top = 6.dp))
+            }
+            items(routinesOff, key = { "routine_" + it.id }) { r ->
                 RoutineCard(r, d, onStart = { t -> startTask(t, r.id) }, onEdit = { editingRoutine = r })
             }
             item(key = "tasks_head") { SectionLabel("YOUR TASKS") }
@@ -675,23 +684,28 @@ private fun taskMeta(t: Task, defBreak: Int): String =
     else "${t.focusMin}m focus · ${if (t.breakMin > 0) "${t.breakMin}m break" else "no break"}"
 
 /**
- * One daily routine: its tasks with today's check marks. Done marks are dated, so a
- * new day shows everything unchecked again — the routine renews itself.
+ * One routine: its tasks with today's check marks. Done marks are dated, so a
+ * new day shows everything unchecked again — the routine renews itself. On a
+ * day it isn't scheduled for, the card renders muted with its days label and
+ * no Start next; rows stay startable and the pencil still edits it.
  */
 @Composable
 private fun RoutineCard(r: Routine, d: Data, onStart: (Task) -> Unit, onEdit: () -> Unit) {
     val c = H.c
-    val today = LocalDate.now().toEpochDay()
+    val todayDate = LocalDate.now()
+    val today = todayDate.toEpochDay()
+    val scheduled = r.scheduledOn(todayDate)
     val tasks = r.taskIds.mapNotNull { id -> d.tasks.firstOrNull { it.id == id } }
     val done = r.doneOn(today)
     val next = tasks.firstOrNull { it.id !in done }
     HCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(r.name.ifBlank { "Routine" }, style = T.h, color = c.ink, modifier = Modifier.weight(1f))
-            if (tasks.isNotEmpty()) Text("${tasks.count { it.id in done }}/${tasks.size}", style = T.small, color = c.moss)
+            Text(r.name.ifBlank { "Routine" }, style = T.h, color = if (scheduled) c.ink else c.muted, modifier = Modifier.weight(1f))
+            if (tasks.isNotEmpty()) Text("${tasks.count { it.id in done }}/${tasks.size}", style = T.small, color = if (scheduled) c.moss else c.muted)
             Spacer(Modifier.width(6.dp))
             IconBtn(G.Pencil, onEdit, tint = c.muted)
         }
+        if (r.days != Core.ALL_DAYS) Text(Core.routineDaysLabel(r.days), style = T.small, color = c.muted)
         if (tasks.isEmpty()) {
             Text("No tasks yet. Tap the pencil to add some.", style = T.small, color = c.muted)
         }
@@ -703,8 +717,8 @@ private fun RoutineCard(r: Routine, d: Data, onStart: (Task) -> Unit, onEdit: ()
             ) {
                 Box(
                     Modifier.size(26.dp).clip(CircleShape)
-                        .background(if (isDone) c.moss else Color.Transparent)
-                        .border(2.dp, c.moss, CircleShape)
+                        .background(if (isDone) (if (scheduled) c.moss else c.muted) else Color.Transparent)
+                        .border(2.dp, if (scheduled) c.moss else c.muted, CircleShape)
                         .clickable {
                             Store.update { s -> s.copy(routines = s.routines.map { if (it.id == r.id) it.toggleDone(t.id, today) else it }) }
                         },
@@ -712,15 +726,17 @@ private fun RoutineCard(r: Routine, d: Data, onStart: (Task) -> Unit, onEdit: ()
                 ) { if (isDone) Glyph(G.Check, color = c.onAccent, size = 15.dp, weight = 2.6f) }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(t.title, style = T.body, color = if (isDone) c.muted else c.ink)
+                    Text(t.title, style = T.body, color = if (isDone || !scheduled) c.muted else c.ink)
                     Text(taskMeta(t, d.prefs.defaultBreak), style = T.small, color = c.muted)
                 }
-                Glyph(G.Play, color = if (isDone) c.muted else c.accent, size = 18.dp, weight = 2f)
+                Glyph(G.Play, color = if (isDone || !scheduled) c.muted else c.accent, size = 18.dp, weight = 2f)
             }
         }
-        Spacer(Modifier.height(8.dp))
-        if (next != null) HButton("Start next · ${next.title}", { onStart(next) })
-        else if (tasks.isNotEmpty()) Text("Done for today. Renews tomorrow morning.", style = T.small, color = c.moss)
+        if (scheduled) {
+            Spacer(Modifier.height(8.dp))
+            if (next != null) HButton("Start next · ${next.title}", { onStart(next) })
+            else if (tasks.isNotEmpty()) Text("Done for today. Renews on its next scheduled morning.", style = T.small, color = c.moss)
+        }
     }
 }
 
@@ -732,6 +748,7 @@ private fun RoutineCard(r: Routine, d: Data, onStart: (Task) -> Unit, onEdit: ()
 private fun RoutineEditor(routine: Routine?, d: Data, onSave: (Routine) -> Unit, onDelete: (() -> Unit)?, onDismiss: () -> Unit) {
     val c = H.c
     var name by remember { mutableStateOf(routine?.name ?: "") }
+    var days by remember { mutableStateOf(routine?.days ?: Core.ALL_DAYS) }
     var included by remember { mutableStateOf(routine?.taskIds ?: emptyList()) }
     var picking by remember { mutableStateOf(false) }
     var creatingTask by remember { mutableStateOf(false) }
@@ -744,6 +761,22 @@ private fun RoutineEditor(routine: Routine?, d: Data, onSave: (Routine) -> Unit,
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(name, { name = it }, singleLine = true, label = { Text("Routine name") }, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
+                Text("DAYS", style = T.label, color = c.muted)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Chip("All", days == Core.ALL_DAYS) { days = Core.ALL_DAYS }
+                    Chip("Weekdays", days == Core.WEEKDAYS) { days = Core.WEEKDAYS }
+                    Chip("Weekend", days == Core.WEEKEND) { days = Core.WEEKEND }
+                }
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun").forEachIndexed { i, label ->
+                        val day = i + 1
+                        Chip(label, day in days) { days = if (day in days) days - day else days + day }
+                    }
+                }
+                Text(
+                    if (days.isEmpty()) "Pick at least one day." else Core.routineDaysLabel(days),
+                    style = T.small, color = if (days.isEmpty()) c.clay else c.muted,
+                )
                 Text("IN THIS ROUTINE", style = T.label, color = c.muted)
                 if (includedTasks.isEmpty()) Text("No tasks yet. Add existing ones, or create a new task.", style = T.small, color = c.muted)
                 includedTasks.forEach { t ->
@@ -759,20 +792,21 @@ private fun RoutineEditor(routine: Routine?, d: Data, onSave: (Routine) -> Unit,
                     Chip("Add existing task", false) { picking = true }
                     Chip("Create new task", false) { creatingTask = true }
                 }
-                Text("Renews every day: check marks reset each morning. New tasks also appear in Tasks.", style = T.small, color = c.muted)
+                Text("Renews on its scheduled days: check marks reset each such morning. New tasks also appear in Tasks.", style = T.small, color = c.muted)
             }
         },
         confirmButton = {
             TextButton(
                 onClick = {
-                    if (name.isNotBlank()) onSave(
+                    if (name.isNotBlank() && days.isNotEmpty()) onSave(
                         Routine(
                             routine?.id ?: UUID.randomUUID().toString(), name.trim(), included,
                             routine?.doneDate ?: 0, (routine?.doneTaskIds ?: emptyList()).filter { it in included },
+                            days,
                         ),
                     )
                 },
-                enabled = name.isNotBlank(),
+                enabled = name.isNotBlank() && days.isNotEmpty(),
             ) { Text("Save", color = c.accent) }
         },
         dismissButton = {

@@ -360,6 +360,41 @@ object Core {
         return if (rated.isEmpty()) null else rated.count { it == 3 } * 100 / rated.size
     }
 
+    // ---- routines: weekday schedule ------------------------------------------
+
+    /** Weekdays are ISO: 1 = Monday .. 7 = Sunday. A routine defaults to all seven. */
+    val ALL_DAYS: Set<Int> = (1..7).toSet()
+    val WEEKDAYS: Set<Int> = (1..5).toSet()
+    val WEEKEND: Set<Int> = setOf(6, 7)
+    private val DAY_NAMES = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
+    fun routineOnDay(days: Set<Int>, weekday: Int): Boolean = weekday in 1..7 && weekday in days
+
+    /**
+     * Short schedule label: "Every day", "Weekdays", "Weekend", a wrap-around range
+     * for one unbroken stretch ("Sat–Thu"), otherwise the days listed ("Mon, Wed, Fri").
+     */
+    fun routineDaysLabel(days: Set<Int>): String {
+        val d = days.filter { it in 1..7 }.toSet()
+        return when {
+            d.isEmpty() -> "No days"
+            d == ALL_DAYS -> "Every day"
+            d == WEEKDAYS -> "Weekdays"
+            d == WEEKEND -> "Weekend"
+            else -> {
+                // One circular stretch: a start whose previous day is off, covering all of d.
+                val start = d.firstOrNull { s ->
+                    (if (s == 1) 7 else s - 1) !in d &&
+                        (0 until d.size).all { ((s - 1 + it) % 7) + 1 in d }
+                }
+                if (start != null && d.size >= 2) {
+                    val end = ((start - 1 + d.size - 1) % 7) + 1
+                    "${DAY_NAMES[start - 1]}–${DAY_NAMES[end - 1]}"
+                } else d.sorted().joinToString(", ") { DAY_NAMES[it - 1] }
+            }
+        }
+    }
+
     // ---- formatting --------------------------------------------------------
 
     fun clock(ms: Long): String {
