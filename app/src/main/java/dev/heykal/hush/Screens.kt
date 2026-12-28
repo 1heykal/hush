@@ -544,10 +544,7 @@ private fun PickCard(kind: String, title: String, why: String, url: String, isSa
                         type = "text/plain"
                         putExtra(Intent.EXTRA_TEXT, text)
                     }
-                    // Straight to WhatsApp when installed; generic chooser otherwise.
-                    val wa = Intent(send).setPackage("com.whatsapp")
-                    runCatching { ctx.startActivity(wa) }
-                        .onFailure { runCatching { ctx.startActivity(Intent.createChooser(send, "Share pick")) } }
+                    runCatching { ctx.startActivity(Intent.createChooser(send, "Share pick")) }
                 },
                 contentAlignment = Alignment.Center,
             ) {
