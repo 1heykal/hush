@@ -8,6 +8,8 @@ class AppInfo(val pkg: String, val label: String)
 
 enum class Phase { FOCUS, OVERTIME, BREAK, BREAK_OVERTIME, OPEN }
 enum class Note { FOCUS_DONE, BREAK_DONE }
+/** Early break: resume the same block with its remaining time, or start a fresh full block. */
+enum class EarlyBreakMode { RESUME, START_OVER }
 enum class StreakState { DONE, PENDING, AT_RISK }
 
 data class Active(
@@ -31,6 +33,7 @@ data class Active(
     val longBreak: Boolean = false, // cycle: final round done; its long break is pending or current
     val breakWarned: Boolean = false, // 1-minute warning already fired for the current BREAK
     val routineId: String? = null,    // set when started from a routine: finishing marks its task done for today
+    val resumeRemainingMs: Long = 0,  // early break in RESUME mode: focus time left to resume after the break; 0 = fresh block
 ) {
     val blocking: Boolean get() = phase != Phase.BREAK && phase != Phase.BREAK_OVERTIME
     val endsAt: Long get() = if (phaseMs > 0) phaseStart + phaseMs else 0L
@@ -69,7 +72,7 @@ object Core {
             a.phase == Phase.FOCUS && now >= end -> Advance(
                 a.copy(
                     phase = Phase.OVERTIME, phaseStart = end, phaseMs = 0,
-                    focusMs = a.focusMs + a.phaseMs,
+                    focusMs = a.focusMs + a.phaseMs, resumeRemainingMs = 0,
                     nextRound = a.cycle && a.round < a.rounds,
                     longBreak = a.cycle && a.round >= a.rounds,
                 ),
@@ -82,7 +85,7 @@ object Core {
                 a.copy(
                     phase = Phase.FOCUS, phaseStart = end, phaseMs = a.focusMin * 60_000L,
                     round = a.round + 1, earlyBreak = false, nextRound = false, longBreak = false,
-                    breakWarned = false, breakMs = a.breakMs + a.phaseMs,
+                    breakWarned = false, breakMs = a.breakMs + a.phaseMs, resumeRemainingMs = 0,
                 ),
                 null, Note.BREAK_DONE,
             )
@@ -96,17 +99,18 @@ object Core {
                     phase = Phase.FOCUS, phaseStart = now, phaseMs = a.focusMin * 60_000L,
                     round = a.round + 1, earlyBreak = false, nextRound = false, longBreak = false,
                     breakWarned = false,
-                    breakMs = a.breakMs + (now - a.phaseStart).coerceAtLeast(0),
+                    breakMs = a.breakMs + (now - a.phaseStart).coerceAtLeast(0), resumeRemainingMs = 0,
                 ),
                 null, Note.BREAK_DONE,
             )
             a.phase == Phase.BREAK_OVERTIME -> Advance(null, finish(a, now), Note.BREAK_DONE)
-            // An early break is unchanged: it rolls straight into a fresh full focus
-            // block (same round in a cycle) and re-locks.
+            // An early break rolls straight back into focus (same round in a cycle)
+            // and re-locks: the remaining time in RESUME mode, else a fresh full block.
             a.phase == Phase.BREAK && a.earlyBreak && a.focusMin > 0 && now >= end -> Advance(
                 a.copy(
-                    phase = Phase.FOCUS, phaseStart = end, phaseMs = a.focusMin * 60_000L,
-                    earlyBreak = false, breakMs = a.breakMs + a.phaseMs,
+                    phase = Phase.FOCUS, phaseStart = end,
+                    phaseMs = if (a.resumeRemainingMs > 0) a.resumeRemainingMs else a.focusMin * 60_000L,
+                    earlyBreak = false, breakMs = a.breakMs + a.phaseMs, resumeRemainingMs = 0,
                     nextRound = false, longBreak = false,
                 ),
                 null, Note.BREAK_DONE,
@@ -131,7 +135,7 @@ object Core {
         if (len <= 0) return null
         return a.copy(
             phase = Phase.BREAK, phaseStart = now, phaseMs = len * 60_000L,
-            earlyBreak = false, breakWarned = false,
+            earlyBreak = false, breakWarned = false, resumeRemainingMs = 0,
             nextRound = a.cycle && a.round < a.rounds,
             longBreak = a.cycle && a.round >= a.rounds,
             overtimeMs = a.overtimeMs + (now - a.phaseStart).coerceAtLeast(0),
@@ -157,16 +161,19 @@ object Core {
         return banked.copy(
             phase = Phase.FOCUS, phaseStart = now, phaseMs = a.focusMin * 60_000L,
             round = a.round + 1, earlyBreak = false, nextRound = false, longBreak = false,
-            breakWarned = false,
+            breakWarned = false, resumeRemainingMs = 0,
         )
     }
 
     /**
-     * Break taken mid-block (30 of 45): elapsed minutes count as focused, apps unlock for the
-     * break length, then advance() starts a fresh full block. Break length is the session's
-     * breakMin, falling back to the default, then 5, so it works even with breaks set to 0.
+     * Break taken mid-block (30 of 45): elapsed minutes count as focused and apps unlock
+     * for the break length. Then advance() either resumes this block with its remaining
+     * 15 minutes ([EarlyBreakMode.RESUME]) or starts a fresh full block
+     * ([EarlyBreakMode.START_OVER], the original behavior and the default here).
+     * Same round either way in a cycle. Break length is the session's breakMin, falling
+     * back to the default, then 5, so it works even with breaks set to 0.
      */
-    fun earlyBreak(a: Active, now: Long, fallbackBreakMin: Int): Active? {
+    fun earlyBreak(a: Active, now: Long, fallbackBreakMin: Int, mode: EarlyBreakMode = EarlyBreakMode.START_OVER): Active? {
         if (a.phase != Phase.FOCUS) return null
         val len = when {
             a.breakMin > 0 -> a.breakMin
@@ -174,21 +181,26 @@ object Core {
             else -> 5
         }
         val spent = (now - a.phaseStart).coerceIn(0, a.phaseMs)
+        val remaining = a.phaseMs - spent
+        // Nothing left to resume: the block is done and overtime owns the transition.
+        if (mode == EarlyBreakMode.RESUME && remaining <= 0) return null
         return a.copy(
             phase = Phase.BREAK, phaseStart = now, phaseMs = len * 60_000L, earlyBreak = true, breakWarned = false,
             nextRound = false, longBreak = false,
+            resumeRemainingMs = if (mode == EarlyBreakMode.RESUME) remaining else 0,
             focusMs = a.focusMs + spent,
             focusMin = if (a.focusMin > 0) a.focusMin else (a.phaseMs / 60_000L).toInt(),
         )
     }
 
-    /** Cut an early break short: bank the break time taken and start the fresh block now. */
+    /** Cut an early break short: bank the break time taken and return to focus now (remaining time if resuming, else fresh). */
     fun skipBreak(a: Active, now: Long): Active? {
         if (a.phase != Phase.BREAK || !a.earlyBreak || a.nextRound || a.longBreak || a.focusMin <= 0) return null
         val spent = (now - a.phaseStart).coerceIn(0, a.phaseMs)
         return a.copy(
-            phase = Phase.FOCUS, phaseStart = now, phaseMs = a.focusMin * 60_000L,
-            earlyBreak = false, breakMs = a.breakMs + spent,
+            phase = Phase.FOCUS, phaseStart = now,
+            phaseMs = if (a.resumeRemainingMs > 0) a.resumeRemainingMs else a.focusMin * 60_000L,
+            earlyBreak = false, breakMs = a.breakMs + spent, resumeRemainingMs = 0,
             nextRound = false, longBreak = false,
         )
     }

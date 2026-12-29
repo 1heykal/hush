@@ -77,6 +77,7 @@ object Notifier {
             Phase.BREAK -> (if (a.longBreak) "Long break" else "Break") + roundTag to when {
                 a.longBreak -> "Apps are open. The session finishes when the timer ends."
                 a.nextRound -> "Apps are open. Round ${a.round + 1} of ${a.rounds} starts when the timer ends, and apps will close."
+                a.earlyBreak && a.resumeRemainingMs > 0 -> "Apps are open. Your session resumes with ${Core.dur(a.resumeRemainingMs)} left when the timer ends."
                 a.earlyBreak -> "Apps are open. A fresh ${a.focusMin} min focus block starts when the timer ends."
                 else -> "Apps are open. Back to it when the timer ends."
             }
@@ -224,10 +225,14 @@ object Engine {
         Core.toBreak(a, now())?.let { begin(ctx, it) }
     }
 
-    /** Mid-block break: elapsed counts as focused, then a fresh full block starts after it. */
-    fun earlyBreak(ctx: Context) {
+    /**
+     * Mid-block break: elapsed counts as focused. The in-app button asks resume vs
+     * start over; the notification/widget "Break now" action has no room to ask, so
+     * it defaults to resuming the session with its remaining time.
+     */
+    fun earlyBreak(ctx: Context, mode: EarlyBreakMode = EarlyBreakMode.RESUME) {
         val a = active ?: return
-        Core.earlyBreak(a, now(), Store.data.value.prefs.defaultBreak)?.let { begin(ctx, it) }
+        Core.earlyBreak(a, now(), Store.data.value.prefs.defaultBreak, mode)?.let { begin(ctx, it) }
     }
 
     /** Start the next cycle round by hand from overtime or a round break. */
@@ -401,6 +406,7 @@ object Engine {
                     when {
                         a.longBreak -> "The session finishes when the timer does."
                         a.cycle && a.nextRound -> "Round ${a.round + 1} of ${a.rounds} starts soon. Apps will close."
+                        a.earlyBreak && a.resumeRemainingMs > 0 -> "Your session resumes with ${Core.dur(a.resumeRemainingMs)} left soon. Apps will close."
                         a.earlyBreak -> "A fresh ${a.focusMin} min focus block starts soon. Apps will close."
                         else -> "The session ends when the timer does."
                     })
@@ -437,6 +443,8 @@ object Engine {
                         "Round ${next.round} of ${a.rounds} started. Apps blocked again."
                     next == null && a.longBreak -> "Cycle complete. Session logged."
                     next == null -> "Ready for another round?"
+                    a.earlyBreak && next != null && next.phaseMs < a.focusMin * 60_000L ->
+                        "Session resumed with ${Core.dur(next.phaseMs)} left. Apps blocked again."
                     a.earlyBreak -> "New ${a.focusMin} min focus block started. Apps blocked again."
                     else -> "Ready for another round?"
                 })

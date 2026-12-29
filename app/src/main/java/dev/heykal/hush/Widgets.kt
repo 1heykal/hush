@@ -167,7 +167,9 @@ object Widgets {
                         setOnClickPendingIntent(R.id.w_btn1, act(c, ACT_NEXT_ROUND))
                     }
                     a.earlyBreak -> {
-                        setTextViewText(R.id.w_sub, "New ${a.focusMin} min block at ${hhmm(a.endsAt)}")
+                        setTextViewText(R.id.w_sub, if (a.resumeRemainingMs > 0)
+                            "Resumes with ${Core.dur(a.resumeRemainingMs)} left at ${hhmm(a.endsAt)}"
+                            else "New ${a.focusMin} min block at ${hhmm(a.endsAt)}")
                         setTextViewText(R.id.w_btn1, "Start focus now")
                         setOnClickPendingIntent(R.id.w_btn1, act(c, ACT_SKIP_BREAK))
                     }

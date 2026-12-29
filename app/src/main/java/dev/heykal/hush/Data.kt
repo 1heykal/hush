@@ -172,7 +172,8 @@ object Codec {
                 .put("blocks", a.blocks).put("focusMin", a.focusMin).put("earlyBreak", a.earlyBreak)
                 .put("breakMs", a.breakMs).put("rounds", a.rounds).put("round", a.round)
                 .put("longBreakMin", a.longBreakMin).put("nextRound", a.nextRound).put("longBreak", a.longBreak)
-                .put("breakWarned", a.breakWarned).put("routineId", a.routineId ?: JSONObject.NULL))
+                .put("breakWarned", a.breakWarned).put("routineId", a.routineId ?: JSONObject.NULL)
+                .put("resumeRemainingMs", a.resumeRemainingMs))
         }
         return o
     }
@@ -224,7 +225,9 @@ object Codec {
                 it.optInt("focusMin"), it.optBoolean("earlyBreak"), it.optLong("breakMs"),
                 it.optInt("rounds", 0), it.optInt("round", 1).coerceAtLeast(1), it.optInt("longBreakMin", 0),
                 it.optBoolean("nextRound"), it.optBoolean("longBreak"), it.optBoolean("breakWarned"),
-                if (it.isNull("routineId")) null else it.optString("routineId").ifBlank { null })
+                if (it.isNull("routineId")) null else it.optString("routineId").ifBlank { null },
+                // Optional: saves from before the resume choice have no such field (0 = fresh block).
+                resumeRemainingMs = it.optLong("resumeRemainingMs", 0).coerceAtLeast(0))
         }
         val restored = HashSet<String>()
         o.optJSONArray("restoredDays")?.let { a -> for (i in 0 until a.length()) restored.add(a.getString(i)) }

@@ -717,6 +717,30 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
     val now by rememberNow()
     val elapsed = now - a.phaseStart
     val remaining = a.endsAt - now
+    var breakChoice by remember { mutableStateOf(false) }
+    if (breakChoice) {
+        val fullMin = if (a.focusMin > 0) a.focusMin else (a.phaseMs / 60_000).toInt()
+        AlertDialog(
+            onDismissRequest = { breakChoice = false }, containerColor = c.surface, titleContentColor = c.ink, textContentColor = c.muted,
+            title = { Text("Take a $breakLen min break?", style = T.title) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Time so far counts as focused either way. Apps unlock for the break, then lock again.",
+                        style = T.body,
+                    )
+                    HButton("Resume after break · ${Core.dur(remaining.coerceAtLeast(0))} left", {
+                        breakChoice = false; Engine.earlyBreak(ctx, EarlyBreakMode.RESUME)
+                    }, Modifier.fillMaxWidth())
+                    HButton("Start over · fresh $fullMin min block", {
+                        breakChoice = false; Engine.earlyBreak(ctx, EarlyBreakMode.START_OVER)
+                    }, Modifier.fillMaxWidth(), Kind.Soft)
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { breakChoice = false }) { Text("Keep focusing", color = c.muted) } },
+        )
+    }
     val tag = when (a.phase) { Phase.FOCUS -> "FOCUS"; Phase.OVERTIME -> "OVERTIME"; Phase.BREAK -> "BREAK"; Phase.BREAK_OVERTIME -> "BREAK OVER"; Phase.OPEN -> "BLOCKING" }
     val clock = when (a.phase) {
         Phase.FOCUS, Phase.BREAK -> Core.clock(remaining)
@@ -777,6 +801,7 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
                     a.phase == Phase.BREAK_OVERTIME -> "Break over."
                     a.longBreak -> "Cycle done. Apps are open; the session finishes when this ends."
                     a.nextRound -> "Apps are open. Round ${a.round + 1} starts when this ends, and apps will close."
+                    a.earlyBreak && a.resumeRemainingMs > 0 -> "Apps are open. Your session resumes with ${Core.dur(a.resumeRemainingMs)} left when this ends."
                     a.earlyBreak -> "Apps are open. A fresh ${a.focusMin} min focus block starts when this ends."
                     else -> "Apps are open. Stretch, drink water."
                 },
@@ -793,9 +818,9 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
         when (a.phase) {
             Phase.FOCUS -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 HButton("Jot a distraction", { jotOpen = true }, Modifier.fillMaxWidth(), Kind.Ghost)
-                HButton("Break now · $breakLen min", { Engine.earlyBreak(ctx) }, Modifier.fillMaxWidth(), Kind.Soft)
+                HButton("Break now · $breakLen min", { breakChoice = true }, Modifier.fillMaxWidth(), Kind.Soft)
                 Text(
-                    "Time so far counts as focused. After the break, a fresh ${if (a.focusMin > 0) a.focusMin else (a.phaseMs / 60_000).toInt()} min block starts and apps lock again.",
+                    "Resume this session after the break with the time left, or start the block over.",
                     style = T.small, color = c.muted, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
                 )
                 HoldButton("Hold to end early", { Engine.finish(ctx) }, Modifier.fillMaxWidth())
