@@ -173,7 +173,9 @@ object Codec {
                 .put("breakMs", a.breakMs).put("rounds", a.rounds).put("round", a.round)
                 .put("longBreakMin", a.longBreakMin).put("nextRound", a.nextRound).put("longBreak", a.longBreak)
                 .put("breakWarned", a.breakWarned).put("routineId", a.routineId ?: JSONObject.NULL)
-                .put("resumeRemainingMs", a.resumeRemainingMs))
+                .put("resumeRemainingMs", a.resumeRemainingMs)
+                .put("paused", a.paused).put("pausedPhase", a.pausedPhase?.name ?: JSONObject.NULL)
+                .put("pausedRemainingMs", a.pausedRemainingMs).put("pausedAt", a.pausedAt))
         }
         return o
     }
@@ -227,7 +229,13 @@ object Codec {
                 it.optBoolean("nextRound"), it.optBoolean("longBreak"), it.optBoolean("breakWarned"),
                 if (it.isNull("routineId")) null else it.optString("routineId").ifBlank { null },
                 // Optional: saves from before the resume choice have no such field (0 = fresh block).
-                resumeRemainingMs = it.optLong("resumeRemainingMs", 0).coerceAtLeast(0))
+                resumeRemainingMs = it.optLong("resumeRemainingMs", 0).coerceAtLeast(0),
+                // Optional: saves from before pause have none of these (not paused).
+                paused = it.optBoolean("paused", false),
+                pausedPhase = if (it.isNull("pausedPhase")) null
+                    else runCatching { Phase.valueOf(it.optString("pausedPhase")) }.getOrNull(),
+                pausedRemainingMs = it.optLong("pausedRemainingMs", 0).coerceAtLeast(0),
+                pausedAt = it.optLong("pausedAt", 0))
         }
         val restored = HashSet<String>()
         o.optJSONArray("restoredDays")?.let { a -> for (i in 0 until a.length()) restored.add(a.getString(i)) }

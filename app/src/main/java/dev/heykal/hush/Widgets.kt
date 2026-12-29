@@ -38,6 +38,8 @@ object Widgets {
     const val ACT_SKIP_BREAK = "dev.heykal.hush.WIDGET_SKIP_BREAK"
     const val ACT_NEXT_ROUND = "dev.heykal.hush.WIDGET_NEXT_ROUND"
     const val ACT_FINISH = "dev.heykal.hush.WIDGET_FINISH"
+    const val ACT_PAUSE = "dev.heykal.hush.WIDGET_PAUSE"
+    const val ACT_RESUME = "dev.heykal.hush.WIDGET_RESUME"
     const val ACT_REFRESH = "dev.heykal.hush.WIDGET_REFRESH"
     const val ACT_SLEEP_STOP = "dev.heykal.hush.SLEEP_STOP"
     const val ACT_SLEEP_KEEP = "dev.heykal.hush.SLEEP_KEEP"
@@ -103,6 +105,32 @@ object Widgets {
         val now = System.currentTimeMillis()
         val el = SystemClock.elapsedRealtime()
         val home = open(c, 0)
+        if (a.paused) {
+            val over = (a.pausedPhase ?: a.phase) == Phase.OVERTIME
+            val rv = RemoteViews(c.packageName, R.layout.w_focus_over).apply {
+                setTextViewText(R.id.w_tag, "PAUSED")
+                // Frozen clock: chronometer base set to the stored time, not started.
+                if (over) {
+                    setChronometer(R.id.w_clock, el - a.pausedRemainingMs, "+%s", false)
+                    setChronometerCountDown(R.id.w_clock, false)
+                } else {
+                    setChronometer(R.id.w_clock, el + a.pausedRemainingMs, null, false)
+                    setChronometerCountDown(R.id.w_clock, true)
+                }
+                setTextViewText(R.id.w_title, a.title)
+                setTextViewText(R.id.w_sub, when (a.pausedPhase ?: a.phase) {
+                    Phase.BREAK -> "Break paused - apps are open"
+                    Phase.OVERTIME -> "Overtime paused - apps are open"
+                    else -> "Timer frozen - apps are open"
+                })
+                setTextViewText(R.id.w_btn1, "Resume")
+                setOnClickPendingIntent(R.id.w_btn1, act(c, ACT_RESUME))
+                setOnClickPendingIntent(R.id.w_btn2, act(c, ACT_FINISH))
+                setOnClickPendingIntent(R.id.w_root, home)
+            }
+            if (!tall) rv.setViewVisibility(R.id.w_sub, View.GONE)
+            return rv
+        }
         val rv = when (a.phase) {
             Phase.FOCUS, Phase.OPEN -> RemoteViews(c.packageName, R.layout.w_focus_run).apply {
                 val upTimer = a.phase == Phase.OPEN
@@ -434,6 +462,8 @@ class WidgetActionReceiver : BroadcastReceiver() {
             Widgets.ACT_SKIP_BREAK -> Engine.skipBreak(ctx)
             Widgets.ACT_NEXT_ROUND -> Engine.startNextRound(ctx)
             Widgets.ACT_FINISH -> Engine.finish(ctx)
+            Widgets.ACT_PAUSE -> Engine.pause(ctx)
+            Widgets.ACT_RESUME -> Engine.resume(ctx)
             Widgets.ACT_SLEEP_STOP -> Engine.stopSleep(ctx)
             Widgets.ACT_SLEEP_KEEP -> Engine.keepSleeping(ctx)
             Widgets.ACT_REFRESH -> Widgets.invalidate()

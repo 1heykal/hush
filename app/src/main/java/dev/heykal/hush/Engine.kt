@@ -64,7 +64,14 @@ object Notifier {
 
     fun session(ctx: Context, a: Active): Notification {
         val roundTag = if (a.cycle) " · Round ${a.round} of ${a.rounds}" else ""
-        val (head, sub) = when (a.phase) {
+        val (head, sub) = if (a.paused) {
+            val left = when (a.pausedPhase ?: a.phase) {
+                Phase.OVERTIME -> "+${Core.dur(a.pausedRemainingMs)} overtime"
+                Phase.BREAK -> "${Core.dur(a.pausedRemainingMs)} of break left"
+                else -> "${Core.dur(a.pausedRemainingMs)} left"
+            }
+            "Paused — $left" to "${a.title} - timer frozen, apps are open"
+        } else when (a.phase) {
             Phase.FOCUS -> "Focusing$roundTag" to a.title
             Phase.OVERTIME -> if (a.cycle)
                 "Round ${a.round} done — overtime" to "${a.title} - still blocking until you " + when {
@@ -89,7 +96,8 @@ object Notifier {
         }
         val b = NotificationCompat.Builder(ctx, SESSION)
             .setSmallIcon(R.drawable.ic_stat).setContentTitle(head).setContentText(sub)
-            .setContentIntent(open(ctx)).setOngoing(true).setOnlyAlertOnce(true).setShowWhen(true).setUsesChronometer(true)
+            .setContentIntent(open(ctx)).setOngoing(true).setOnlyAlertOnce(true)
+            .setShowWhen(!a.paused).setUsesChronometer(!a.paused)   // a frozen timer shows no ticking clock
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
         if (a.endsAt > 0) b.setWhen(a.endsAt).setChronometerCountDown(true) else b.setWhen(a.phaseStart)
         fun act(action: String, label: String) {
@@ -100,8 +108,13 @@ object Notifier {
             )
             b.addAction(0, label, pi)
         }
+        if (a.paused) {
+            act(Widgets.ACT_RESUME, "Resume")
+            act(Widgets.ACT_FINISH, "Finish")
+            return b.build()
+        }
         when (a.phase) {
-            Phase.FOCUS -> act(Widgets.ACT_EARLY_BREAK, "Break now")
+            Phase.FOCUS -> { act(Widgets.ACT_EARLY_BREAK, "Break now"); act(Widgets.ACT_PAUSE, "Pause") }
             Phase.OVERTIME -> {
                 when {
                     a.cycle && a.round < a.rounds && a.breakMin <= 0 ->
@@ -113,6 +126,7 @@ object Notifier {
                     a.breakMin > 0 -> act(Widgets.ACT_BREAK, "${a.breakMin} min break")
                 }
                 act(Widgets.ACT_FINISH, "Finish")
+                act(Widgets.ACT_PAUSE, "Pause")
             }
             Phase.BREAK -> when {
                 a.cycle && a.nextRound -> {
@@ -125,7 +139,7 @@ object Notifier {
                 }
                 a.longBreak -> act(Widgets.ACT_FINISH, "Finish")
                 else -> act(Widgets.ACT_FINISH, "Skip break")
-            }
+            }.also { act(Widgets.ACT_PAUSE, "Pause") }
             Phase.BREAK_OVERTIME -> act(Widgets.ACT_FINISH, "Finish")
             Phase.OPEN -> {}
         }
@@ -246,6 +260,18 @@ object Engine {
         val a = active ?: return
         val next = Core.skipBreak(a, now()) ?: Core.startNextRound(a, now())
         if (next != null) begin(ctx, next) else finish(ctx)
+    }
+
+    /** Freeze the session: timer stops, apps open, block card comes down at once. */
+    fun pause(ctx: Context) {
+        val a = active ?: return
+        Core.pause(a, now())?.let { begin(ctx, it); Guard.reset() }
+    }
+
+    /** Unfreeze with exactly the time the phase had when it was paused. */
+    fun resume(ctx: Context) {
+        val a = active ?: return
+        Core.resume(a, now())?.let { begin(ctx, it) }
     }
 
     /**

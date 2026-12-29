@@ -34,9 +34,13 @@ data class Active(
     val breakWarned: Boolean = false, // 1-minute warning already fired for the current BREAK
     val routineId: String? = null,    // set when started from a routine: finishing marks its task done for today
     val resumeRemainingMs: Long = 0,  // early break in RESUME mode: focus time left to resume after the break; 0 = fresh block
+    val paused: Boolean = false,      // timer frozen by the user (going out, something came up); apps open
+    val pausedPhase: Phase? = null,   // phase to restore on resume; phase itself is left untouched while paused
+    val pausedRemainingMs: Long = 0,  // frozen clock: time left in a countdown phase, elapsed in overtime
+    val pausedAt: Long = 0,           // when it was paused; paused time counts as neither focus nor break
 ) {
-    val blocking: Boolean get() = phase != Phase.BREAK && phase != Phase.BREAK_OVERTIME
-    val endsAt: Long get() = if (phaseMs > 0) phaseStart + phaseMs else 0L
+    val blocking: Boolean get() = !paused && phase != Phase.BREAK && phase != Phase.BREAK_OVERTIME
+    val endsAt: Long get() = if (!paused && phaseMs > 0) phaseStart + phaseMs else 0L
     val cycle: Boolean get() = rounds > 0
 }
 
@@ -62,8 +66,9 @@ object Core {
             routineId = routineId,
         )
 
-    /** Timer-driven transitions. Idempotent: returns null when nothing is due. */
+    /** Timer-driven transitions. Idempotent: returns null when nothing is due (or paused). */
     fun advance(a: Active, now: Long): Advance? {
+        if (a.paused) return null
         val end = a.phaseStart + a.phaseMs
         return when {
             // Every focus block (plain or cycle round) rolls into overtime and keeps
@@ -126,7 +131,7 @@ object Core {
      * null when that break is zero-length (start the next round / finish instead).
      */
     fun toBreak(a: Active, now: Long): Active? {
-        if (a.phase != Phase.OVERTIME) return null
+        if (a.paused || a.phase != Phase.OVERTIME) return null
         val len = when {
             !a.cycle -> a.breakMin
             a.round < a.rounds -> a.breakMin
@@ -149,7 +154,7 @@ object Core {
      * Focus overtime banks as overtime; break time taken banks as break time.
      */
     fun startNextRound(a: Active, now: Long): Active? {
-        if (!a.cycle || a.round >= a.rounds || a.focusMin <= 0) return null
+        if (a.paused || !a.cycle || a.round >= a.rounds || a.focusMin <= 0) return null
         val spent = (now - a.phaseStart).coerceAtLeast(0)
         val banked = when (a.phase) {
             Phase.OVERTIME -> if (a.breakMin > 0) return null
@@ -174,7 +179,7 @@ object Core {
      * back to the default, then 5, so it works even with breaks set to 0.
      */
     fun earlyBreak(a: Active, now: Long, fallbackBreakMin: Int, mode: EarlyBreakMode = EarlyBreakMode.START_OVER): Active? {
-        if (a.phase != Phase.FOCUS) return null
+        if (a.paused || a.phase != Phase.FOCUS) return null
         val len = when {
             a.breakMin > 0 -> a.breakMin
             fallbackBreakMin > 0 -> fallbackBreakMin
@@ -195,7 +200,7 @@ object Core {
 
     /** Cut an early break short: bank the break time taken and return to focus now (remaining time if resuming, else fresh). */
     fun skipBreak(a: Active, now: Long): Active? {
-        if (a.phase != Phase.BREAK || !a.earlyBreak || a.nextRound || a.longBreak || a.focusMin <= 0) return null
+        if (a.paused || a.phase != Phase.BREAK || !a.earlyBreak || a.nextRound || a.longBreak || a.focusMin <= 0) return null
         val spent = (now - a.phaseStart).coerceIn(0, a.phaseMs)
         return a.copy(
             phase = Phase.FOCUS, phaseStart = now,
@@ -213,13 +218,56 @@ object Core {
      * is advance()'s job). Fires late-but-once if the process was dead at the crossing.
      */
     fun breakWarningDue(a: Active, now: Long): Boolean =
-        a.phase == Phase.BREAK && !a.breakWarned && a.phaseMs > BREAK_WARN_MS &&
+        !a.paused && a.phase == Phase.BREAK && !a.breakWarned && a.phaseMs > BREAK_WARN_MS &&
             a.endsAt - now in 1..BREAK_WARN_MS
+
+    /**
+     * Freeze the session where it stands (going out, something came up): the clock
+     * stops, apps open, and the paused stretch counts as neither focus nor break.
+     * Countdown phases store the time left; overtime stores its elapsed time.
+     * Focus, overtime and break can pause; OPEN already waits for the user.
+     */
+    fun pause(a: Active, now: Long): Active? {
+        if (a.paused) return null
+        val frozen = when (a.phase) {
+            Phase.FOCUS, Phase.BREAK -> (a.phaseStart + a.phaseMs - now).coerceIn(0, a.phaseMs)
+            Phase.OVERTIME -> (now - a.phaseStart).coerceAtLeast(0)
+            else -> return null
+        }
+        return a.copy(paused = true, pausedPhase = a.phase, pausedRemainingMs = frozen, pausedAt = now)
+    }
+
+    /**
+     * Unfreeze: the phase restarts with exactly the time it had when paused, by
+     * shifting phaseStart so all the usual banking math is unchanged. A countdown
+     * paused at zero lands straight in its end transition on the next advance().
+     */
+    fun resume(a: Active, now: Long): Active? {
+        if (!a.paused) return null
+        val phase = a.pausedPhase ?: a.phase
+        val start = when (phase) {
+            Phase.FOCUS, Phase.BREAK -> now - (a.phaseMs - a.pausedRemainingMs).coerceAtLeast(0)
+            else -> now - a.pausedRemainingMs.coerceAtLeast(0)   // overtime counts up from where it froze
+        }
+        return a.copy(
+            phase = phase, phaseStart = start,
+            paused = false, pausedPhase = null, pausedRemainingMs = 0, pausedAt = 0,
+        )
+    }
 
     fun finish(a: Active, now: Long): SessionLog {
         val spent = (now - a.phaseStart).coerceAtLeast(0)
         var focus = a.focusMs; var over = a.overtimeMs; var brk = a.breakMs
-        when (a.phase) {
+        if (a.paused) {
+            // Only the pre-pause part of the phase counts; the paused stretch is nothing.
+            when (a.pausedPhase ?: a.phase) {
+                Phase.FOCUS -> focus += (a.phaseMs - a.pausedRemainingMs).coerceIn(0, a.phaseMs)
+                Phase.BREAK -> brk += (a.phaseMs - a.pausedRemainingMs).coerceIn(0, a.phaseMs)
+                Phase.OVERTIME -> over += a.pausedRemainingMs.coerceAtLeast(0)
+                Phase.BREAK_OVERTIME -> brk += a.pausedRemainingMs.coerceAtLeast(0)
+                Phase.OPEN -> focus = a.pausedRemainingMs.coerceAtLeast(0)
+            }
+        } else when (a.phase) {
             Phase.FOCUS -> focus += minOf(spent, a.phaseMs)
             Phase.OPEN -> focus = spent
             Phase.OVERTIME -> over += spent

@@ -715,8 +715,12 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
     var jotOpen by remember { mutableStateOf(false) }
     if (jotOpen) JotDialog { jotOpen = false }
     val now by rememberNow()
-    val elapsed = now - a.phaseStart
-    val remaining = a.endsAt - now
+    // Paused: the clock is frozen at the stored time, however long ago it paused.
+    val elapsed = if (a.paused) when (a.pausedPhase ?: a.phase) {
+        Phase.FOCUS, Phase.BREAK -> (a.phaseMs - a.pausedRemainingMs).coerceAtLeast(0)
+        else -> a.pausedRemainingMs
+    } else now - a.phaseStart
+    val remaining = if (a.paused) a.pausedRemainingMs else a.endsAt - now
     var breakChoice by remember { mutableStateOf(false) }
     if (breakChoice) {
         val fullMin = if (a.focusMin > 0) a.focusMin else (a.phaseMs / 60_000).toInt()
@@ -741,14 +745,14 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
             dismissButton = { TextButton(onClick = { breakChoice = false }) { Text("Keep focusing", color = c.muted) } },
         )
     }
-    val tag = when (a.phase) { Phase.FOCUS -> "FOCUS"; Phase.OVERTIME -> "OVERTIME"; Phase.BREAK -> "BREAK"; Phase.BREAK_OVERTIME -> "BREAK OVER"; Phase.OPEN -> "BLOCKING" }
+    val tag = if (a.paused) "PAUSED" else when (a.phase) { Phase.FOCUS -> "FOCUS"; Phase.OVERTIME -> "OVERTIME"; Phase.BREAK -> "BREAK"; Phase.BREAK_OVERTIME -> "BREAK OVER"; Phase.OPEN -> "BLOCKING" }
     val clock = when (a.phase) {
         Phase.FOCUS, Phase.BREAK -> Core.clock(remaining)
         Phase.OVERTIME, Phase.BREAK_OVERTIME -> "+" + Core.clock(elapsed)
         Phase.OPEN -> Core.clock(elapsed)
     }
     val prog = when (a.phase) { Phase.FOCUS, Phase.BREAK -> (elapsed.toFloat() / a.phaseMs).coerceIn(0f, 1f); else -> 1f }
-    val col = when (a.phase) { Phase.FOCUS, Phase.OPEN -> c.accent; Phase.OVERTIME -> c.sun; Phase.BREAK, Phase.BREAK_OVERTIME -> c.moss }
+    val col = if (a.paused) c.muted else when (a.phase) { Phase.FOCUS, Phase.OPEN -> c.accent; Phase.OVERTIME -> c.sun; Phase.BREAK, Phase.BREAK_OVERTIME -> c.moss }
 
     HCard {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -798,6 +802,7 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
             Text(clock, style = T.num, color = c.ink, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
             Text(
                 when {
+                    a.paused -> "Break paused. Apps are open; the timer resumes where it froze."
                     a.phase == Phase.BREAK_OVERTIME -> "Break over."
                     a.longBreak -> "Cycle done. Apps are open; the session finishes when this ends."
                     a.nextRound -> "Apps are open. Round ${a.round + 1} starts when this ends, and apps will close."
@@ -810,15 +815,21 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
         } else {
             Spacer(Modifier.height(10.dp))
             Text(
-                "$blockedCount apps blocked" + if (a.blocks > 0) " - held the line ${a.blocks}x" else "",
+                if (a.paused) "Paused. Apps are open; the timer resumes where it froze."
+                else "$blockedCount apps blocked" + if (a.blocks > 0) " - held the line ${a.blocks}x" else "",
                 style = T.small, color = c.muted, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
             )
         }
         Spacer(Modifier.height(16.dp))
-        when (a.phase) {
+        if (a.paused) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            HButton("Resume", { Engine.resume(ctx) }, Modifier.fillMaxWidth())
+            HButton("Jot something down", { jotOpen = true }, Modifier.fillMaxWidth(), Kind.Ghost)
+            HButton("Finish session", { Engine.finish(ctx) }, Modifier.fillMaxWidth(), Kind.Ghost)
+        } else when (a.phase) {
             Phase.FOCUS -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 HButton("Jot a distraction", { jotOpen = true }, Modifier.fillMaxWidth(), Kind.Ghost)
                 HButton("Break now · $breakLen min", { breakChoice = true }, Modifier.fillMaxWidth(), Kind.Soft)
+                HButton("Pause", { Engine.pause(ctx) }, Modifier.fillMaxWidth(), Kind.Ghost)
                 Text(
                     "Resume this session after the break with the time left, or start the block over.",
                     style = T.small, color = c.muted, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
@@ -846,6 +857,7 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
                     HButton("Finish", { Engine.finish(ctx) }, Modifier.weight(1f),
                         if (a.cycle && !(a.round >= a.rounds && a.longBreakMin <= 0)) Kind.Ghost else Kind.Primary)
                 }
+                HButton("Pause", { Engine.pause(ctx) }, Modifier.fillMaxWidth(), Kind.Ghost)
             }
             Phase.BREAK -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 HButton("Jot something down", { jotOpen = true }, Modifier.fillMaxWidth(), Kind.Ghost)
@@ -860,6 +872,7 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
                     }
                     else -> HButton(if (a.longBreak) "Finish" else "Skip break", { Engine.finish(ctx) }, Modifier.fillMaxWidth(), Kind.Ghost)
                 }
+                HButton("Pause", { Engine.pause(ctx) }, Modifier.fillMaxWidth(), Kind.Ghost)
             }
             // Legacy phase: advance() migrates it on the next tick; Finish still works meanwhile.
             Phase.BREAK_OVERTIME -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
