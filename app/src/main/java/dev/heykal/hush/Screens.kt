@@ -1565,6 +1565,34 @@ fun SettingsScreen(perms: PermState, fix: Fixes, onBack: () -> Unit, onExport: (
     var confirmImport by remember { mutableStateOf(false) }
     fun set(f: (Prefs) -> Prefs) = Store.update { it.copy(prefs = f(it.prefs)) }
 
+    // One sniff for every JSON import: routines file if it carries routines
+    // with tasks, otherwise a suggestions file. Returns the toast line.
+    fun importJsonFile(text: String?): String {
+        if (text == null) return "Couldn't read that file"
+        RoutineIO.importText(text)?.let { return RoutineIO.summary(it) }
+        val n = Daily.import(ctx, text)
+        return if (n > 0) "Suggestions updated: $n entries"
+        else "That file isn't a valid suggestions or routines file"
+    }
+
+    fun exportRoutines() {
+        val text = RoutineIO.exportText()
+        if (text == null) {
+            Toast.makeText(ctx, "No routines to export yet", Toast.LENGTH_LONG).show(); return
+        }
+        runCatching {
+            val dir = java.io.File(ctx.cacheDir, "exports").apply { mkdirs() }
+            val f = java.io.File(dir, "hush-routines.json").apply { writeText(text) }
+            val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "dev.heykal.hush.files", f)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = "application/json"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            ctx.startActivity(Intent.createChooser(send, "Export routines"))
+        }.onFailure { Toast.makeText(ctx, "Couldn't export routines", Toast.LENGTH_LONG).show() }
+    }
+
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Header("Settings", back = onBack)
         Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -1671,6 +1699,28 @@ fun SettingsScreen(perms: PermState, fix: Fixes, onBack: () -> Unit, onExport: (
                 }
             }
             HCard {
+                Text("Routines", style = T.h, color = c.ink)
+                Text(
+                    "Import a routines file to add its tasks and routines (same-named tasks and routines are updated, not duplicated). You can also share a routines file straight into Hush.",
+                    style = T.small, color = c.muted,
+                )
+                Spacer(Modifier.height(12.dp))
+                val routineLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                    androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+                ) { uri ->
+                    if (uri != null) {
+                        val text = runCatching {
+                            ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
+                        }.getOrNull()
+                        Toast.makeText(ctx, importJsonFile(text), Toast.LENGTH_LONG).show()
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HButton("Import routines", { routineLauncher.launch(arrayOf("*/*")) }, Modifier.weight(1f), Kind.Soft)
+                    HButton("Export routines", { exportRoutines() }, Modifier.weight(1f), Kind.Ghost)
+                }
+            }
+            HCard {
                 Text("Suggestions", style = T.h, color = c.ink)
                 val at = Daily.importedAt(ctx)
                 Text(
@@ -1688,12 +1738,7 @@ fun SettingsScreen(perms: PermState, fix: Fixes, onBack: () -> Unit, onExport: (
                         val text = runCatching {
                             ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
                         }.getOrNull()
-                        val n = if (text == null) -1 else Daily.import(ctx, text)
-                        Toast.makeText(
-                            ctx,
-                            if (n > 0) "Suggestions updated: $n entries" else "That file isn't a valid suggestions file",
-                            Toast.LENGTH_LONG,
-                        ).show()
+                        Toast.makeText(ctx, importJsonFile(text), Toast.LENGTH_LONG).show()
                     }
                 }
                 HButton("Import suggestions file", { sugLauncher.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth(), Kind.Soft)

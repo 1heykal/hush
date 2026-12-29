@@ -48,7 +48,8 @@ class MainActivity : ComponentActivity() {
         handleShared(intent)
     }
 
-    /** A file shared/opened into Hush: an APK goes to the installer, suggestions.json imports. */
+    /** A file shared/opened into Hush: an APK goes to the installer, JSON imports
+     *  (routines if it has a "routines" list of tasks, else suggestions). */
     private fun handleShared(intent: Intent?) {
         if (intent == null) return
         @Suppress("DEPRECATION")
@@ -64,7 +65,6 @@ class MainActivity : ComponentActivity() {
                 Toast.makeText(this, "Hush didn't receive a file (type=${intent.type})", Toast.LENGTH_LONG).show()
             return
         }
-        Toast.makeText(this, "Update received, opening installer...", Toast.LENGTH_SHORT).show()
         Thread {
             // Sniff the content: chat apps share APKs with generic types and no
             // filename, so type/name checks miss. APK = zip (PK), suggestions = JSON text.
@@ -75,6 +75,7 @@ class MainActivity : ComponentActivity() {
             }
             val isApk = bytes.size > 2 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()
             if (isApk) {
+                runOnUiThread { Toast.makeText(this, "Update received, opening installer...", Toast.LENGTH_SHORT).show() }
                 val dir = java.io.File(cacheDir, "updates").apply { mkdirs() }
                 val f = java.io.File(dir, "update.apk")
                 runCatching { f.writeBytes(bytes) }
@@ -96,14 +97,14 @@ class MainActivity : ComponentActivity() {
                         .onFailure { Toast.makeText(this, "Couldn't open the installer", Toast.LENGTH_LONG).show() }
                 }
             } else {
-                val n = Daily.import(this, String(bytes, Charsets.UTF_8))
-                runOnUiThread {
-                    Toast.makeText(
-                        this,
-                        if (n > 0) "Suggestions updated: $n entries" else "That file isn't a valid suggestions file",
-                        Toast.LENGTH_LONG,
-                    ).show()
+                val text = String(bytes, Charsets.UTF_8)
+                val routines = RoutineIO.importText(text)
+                val msg = if (routines != null) RoutineIO.summary(routines)
+                else Daily.import(this, text).let { n ->
+                    if (n > 0) "Suggestions updated: $n entries"
+                    else "That file isn't a valid suggestions or routines file"
                 }
+                runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
             }
         }.start()
     }

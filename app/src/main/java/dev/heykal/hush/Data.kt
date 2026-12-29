@@ -302,3 +302,111 @@ object Store {
         return true
     }
 }
+
+/**
+ * Routine import/export: a small shareable JSON file, separate from the full
+ * backup. Format:
+ * {"routines":[{"name":"Build Journey","days":[6,7,1,2,3,4],"tasks":[
+ *   {"name":"DDIA reading","focusMin":25,"breakMin":5,"rounds":4,"longBreakMin":15}]}]}
+ * Days are ISO weekdays (1 = Mon .. 7 = Sun); missing/empty means every day.
+ * rounds 0 (or missing) is a plain task; 2..8 makes it a Pomodoro cycle.
+ */
+object RoutineIO {
+    private data class ParsedTask(val name: String, val focusMin: Int, val breakMin: Int, val rounds: Int, val longBreakMin: Int)
+    private data class ParsedRoutine(val name: String, val days: Set<Int>, val tasks: List<ParsedTask>)
+
+    /** True only for the routine format — a full backup also has "routines", but with taskIds, not tasks. */
+    private fun parse(text: String): List<ParsedRoutine>? {
+        val arr = runCatching { JSONObject(text).optJSONArray("routines") }.getOrNull() ?: return null
+        var sawTasks = false
+        val out = ArrayList<ParsedRoutine>()
+        for (i in 0 until arr.length()) {
+            val r = arr.optJSONObject(i) ?: continue
+            val taskArr = r.optJSONArray("tasks") ?: continue
+            sawTasks = true
+            val name = r.optString("name").trim()
+            if (name.isEmpty()) continue
+            val tasks = ArrayList<ParsedTask>()
+            for (j in 0 until taskArr.length()) {
+                val t = taskArr.optJSONObject(j) ?: continue
+                val tName = t.optString("name").ifBlank { t.optString("title") }.trim()
+                if (tName.isEmpty()) continue
+                tasks.add(ParsedTask(
+                    tName,
+                    t.optInt("focusMin", 30).coerceIn(1, 480),
+                    t.optInt("breakMin", 5).coerceIn(0, 180),
+                    t.optInt("rounds", 0).let { if (it <= 0) 0 else it.coerceIn(2, 8) },
+                    t.optInt("longBreakMin", 15).coerceIn(0, 120),
+                ))
+            }
+            if (tasks.isEmpty()) continue
+            val days = r.optJSONArray("days")?.let { a ->
+                (0 until a.length()).map { a.optInt(it) }.filter { it in 1..7 }.toSet()
+            }?.ifEmpty { Core.ALL_DAYS } ?: Core.ALL_DAYS
+            out.add(ParsedRoutine(name, days, tasks))
+        }
+        return if (sawTasks && out.isNotEmpty()) out else null
+    }
+
+    fun isRoutineFile(text: String): Boolean = parse(text) != null
+
+    /**
+     * Import routines from [text]. Tasks dedup by name (case-insensitive): an
+     * existing task is reused and its timings updated. A routine whose name
+     * already exists keeps its id/done marks, with task list and days replaced.
+     * Returns (routine name, task count) per imported routine, or null if the
+     * text is not a routine file.
+     */
+    fun importText(text: String): List<Pair<String, Int>>? {
+        val parsed = parse(text) ?: return null
+        val now = System.currentTimeMillis()
+        val results = ArrayList<Pair<String, Int>>()
+        Store.update { cur ->
+            val tasks = cur.tasks.toMutableList()
+            val routines = cur.routines.toMutableList()
+            for (pr in parsed) {
+                val ids = ArrayList<String>()
+                for (pt in pr.tasks) {
+                    val idx = tasks.indexOfFirst { it.title.equals(pt.name, ignoreCase = true) }
+                    val task = if (idx >= 0) tasks[idx].copy(
+                        focusMin = pt.focusMin, breakMin = pt.breakMin,
+                        rounds = pt.rounds, longBreakMin = pt.longBreakMin, updatedAt = now,
+                    ).also { tasks[idx] = it }
+                    else Task(UUID.randomUUID().toString(), pt.name, pt.focusMin, pt.breakMin, now, pt.rounds, pt.longBreakMin)
+                        .also { tasks.add(it) }
+                    if (task.id !in ids) ids.add(task.id)
+                }
+                val rIdx = routines.indexOfFirst { it.name.equals(pr.name, ignoreCase = true) }
+                if (rIdx >= 0) routines[rIdx] = routines[rIdx].copy(
+                    taskIds = ids, days = pr.days,
+                    doneTaskIds = routines[rIdx].doneTaskIds.filter { it in ids },
+                ) else routines.add(Routine(UUID.randomUUID().toString(), pr.name, ids, days = pr.days))
+                results.add(pr.name to ids.size)
+            }
+            cur.copy(tasks = tasks, routines = routines)
+        }
+        return results
+    }
+
+    /** Toast line for an import: "Imported routine: X (N tasks)", joined if several. */
+    fun summary(results: List<Pair<String, Int>>): String =
+        results.joinToString("\n") { (name, n) -> "Imported routine: $name ($n ${if (n == 1) "task" else "tasks"})" }
+
+    /** Current routines in the import format, ready to share. Null when there are none. */
+    fun exportText(): String? {
+        val d = Store.data.value
+        if (d.routines.isEmpty()) return null
+        val byId = d.tasks.associateBy { it.id }
+        val arr = JSONArray()
+        for (r in d.routines) {
+            val tasks = JSONArray()
+            for (id in r.taskIds) byId[id]?.let { t -> tasks.put(JSONObject()
+                .put("name", t.title).put("focusMin", t.focusMin).put("breakMin", t.breakMin)
+                .put("rounds", t.rounds).put("longBreakMin", t.longBreakMin)) }
+            arr.put(JSONObject().put("name", r.name)
+                .put("days", JSONArray(r.days.filter { it in 1..7 }.sorted()))
+                .put("tasks", tasks))
+        }
+        return JSONObject().put("routines", arr).toString(2)
+    }
+}
