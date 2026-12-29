@@ -64,13 +64,19 @@ object Notifier {
 
     fun session(ctx: Context, a: Active): Notification {
         val roundTag = if (a.cycle) " · Round ${a.round} of ${a.rounds}" else ""
-        val (head, sub) = if (a.paused) {
-            val left = when (a.pausedPhase ?: a.phase) {
-                Phase.OVERTIME -> "+${Core.dur(a.pausedRemainingMs)} overtime"
-                Phase.BREAK -> "${Core.dur(a.pausedRemainingMs)} of break left"
-                else -> "${Core.dur(a.pausedRemainingMs)} left"
+        val (head, sub) = if (a.paused) when (a.pausedPhase ?: a.phase) {
+            // Pausing killed the break: resume runs the next step, it does not revive the break.
+            Phase.BREAK -> "Paused — break ended" to "${a.title} - apps are open. " + when {
+                Core.resumeFinishes(a) -> "Resume finishes and logs the session."
+                a.cycle && a.nextRound -> "Resume starts round ${a.round + 1} of ${a.rounds}."
+                a.earlyBreak && a.resumeRemainingMs > 0 -> "Resume continues with ${Core.dur(a.resumeRemainingMs)} left."
+                a.earlyBreak -> "Resume starts a fresh ${a.focusMin} min focus block."
+                else -> "Resume picks the session back up."
             }
-            "Paused — $left" to "${a.title} - timer frozen, apps are open"
+            Phase.OVERTIME -> "Paused — +${Core.dur(a.pausedRemainingMs)} overtime" to
+                "${a.title} - timer frozen, apps are open"
+            else -> "Paused — ${Core.dur(a.pausedRemainingMs)} left" to
+                "${a.title} - timer frozen, apps are open"
         } else when (a.phase) {
             Phase.FOCUS -> "Focusing$roundTag" to a.title
             Phase.OVERTIME -> if (a.cycle)
@@ -109,8 +115,13 @@ object Notifier {
             b.addAction(0, label, pi)
         }
         if (a.paused) {
-            act(Widgets.ACT_RESUME, "Resume")
-            act(Widgets.ACT_FINISH, "Finish")
+            act(Widgets.ACT_RESUME, when {
+                Core.resumeFinishes(a) -> "Finish & log"
+                a.cycle && a.nextRound && (a.pausedPhase ?: a.phase) == Phase.BREAK ->
+                    "Start round ${a.round + 1}"
+                else -> "Resume"
+            })
+            if (!Core.resumeFinishes(a)) act(Widgets.ACT_FINISH, "Finish")
             return b.build()
         }
         when (a.phase) {
@@ -262,16 +273,21 @@ object Engine {
         if (next != null) begin(ctx, next) else finish(ctx)
     }
 
-    /** Freeze the session: timer stops, apps open, block card comes down at once. */
+    /** Freeze the session: timer stops, apps open, block card comes down at once. In a break, pause ends the break. */
     fun pause(ctx: Context) {
         val a = active ?: return
         Core.pause(a, now())?.let { begin(ctx, it); Guard.reset() }
     }
 
-    /** Unfreeze with exactly the time the phase had when it was paused. */
+    /**
+     * Unfreeze focus/overtime where they froze. After a break killed by pause,
+     * resume starts the next round / focus block — or finishes and logs the
+     * session when that break was the long/final one.
+     */
     fun resume(ctx: Context) {
         val a = active ?: return
-        Core.resume(a, now())?.let { begin(ctx, it) }
+        if (Core.resumeFinishes(a)) finish(ctx)
+        else Core.resume(a, now())?.let { begin(ctx, it) }
     }
 
     /**

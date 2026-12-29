@@ -119,13 +119,28 @@ object Widgets {
                 }
                 setTextViewText(R.id.w_title, a.title)
                 setTextViewText(R.id.w_sub, when (a.pausedPhase ?: a.phase) {
-                    Phase.BREAK -> "Break paused - apps are open"
+                    // Pausing killed the break; resume runs the next step.
+                    Phase.BREAK -> when {
+                        Core.resumeFinishes(a) -> "Break ended - resume finishes the session"
+                        a.cycle && a.nextRound -> "Break ended - resume starts round ${a.round + 1}"
+                        a.earlyBreak && a.resumeRemainingMs > 0 ->
+                            "Break ended - resume continues with ${Core.dur(a.resumeRemainingMs)} left"
+                        a.earlyBreak -> "Break ended - resume starts a fresh block"
+                        else -> "Break ended - apps are open"
+                    }
                     Phase.OVERTIME -> "Overtime paused - apps are open"
                     else -> "Timer frozen - apps are open"
                 })
-                setTextViewText(R.id.w_btn1, "Resume")
+                setTextViewText(R.id.w_btn1, when {
+                    Core.resumeFinishes(a) -> "Finish & log"
+                    a.cycle && a.nextRound && (a.pausedPhase ?: a.phase) == Phase.BREAK ->
+                        "Start round ${a.round + 1}"
+                    else -> "Resume"
+                })
                 setOnClickPendingIntent(R.id.w_btn1, act(c, ACT_RESUME))
-                setOnClickPendingIntent(R.id.w_btn2, act(c, ACT_FINISH))
+                // btn2 is Finish; hide it when resume itself finishes (killed long/final break).
+                if (Core.resumeFinishes(a)) setViewVisibility(R.id.w_btn2, View.GONE)
+                else setOnClickPendingIntent(R.id.w_btn2, act(c, ACT_FINISH))
                 setOnClickPendingIntent(R.id.w_root, home)
             }
             if (!tall) rv.setViewVisibility(R.id.w_sub, View.GONE)

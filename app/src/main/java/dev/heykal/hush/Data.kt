@@ -175,7 +175,8 @@ object Codec {
                 .put("breakWarned", a.breakWarned).put("routineId", a.routineId ?: JSONObject.NULL)
                 .put("resumeRemainingMs", a.resumeRemainingMs)
                 .put("paused", a.paused).put("pausedPhase", a.pausedPhase?.name ?: JSONObject.NULL)
-                .put("pausedRemainingMs", a.pausedRemainingMs).put("pausedAt", a.pausedAt))
+                .put("pausedRemainingMs", a.pausedRemainingMs).put("pausedAt", a.pausedAt)
+                .put("breakKilled", a.breakKilled))
         }
         return o
     }
@@ -235,7 +236,9 @@ object Codec {
                 pausedPhase = if (it.isNull("pausedPhase")) null
                     else runCatching { Phase.valueOf(it.optString("pausedPhase")) }.getOrNull(),
                 pausedRemainingMs = it.optLong("pausedRemainingMs", 0).coerceAtLeast(0),
-                pausedAt = it.optLong("pausedAt", 0))
+                pausedAt = it.optLong("pausedAt", 0),
+                // Optional: older saves froze the break instead of killing it.
+                breakKilled = it.optBoolean("breakKilled", false))
         }
         val restored = HashSet<String>()
         o.optJSONArray("restoredDays")?.let { a -> for (i in 0 until a.length()) restored.add(a.getString(i)) }

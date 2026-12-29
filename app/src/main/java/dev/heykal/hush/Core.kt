@@ -38,6 +38,7 @@ data class Active(
     val pausedPhase: Phase? = null,   // phase to restore on resume; phase itself is left untouched while paused
     val pausedRemainingMs: Long = 0,  // frozen clock: time left in a countdown phase, elapsed in overtime
     val pausedAt: Long = 0,           // when it was paused; paused time counts as neither focus nor break
+    val breakKilled: Boolean = false, // paused during BREAK: break is over (elapsed banked); resume runs the next step
 ) {
     val blocking: Boolean get() = !paused && phase != Phase.BREAK && phase != Phase.BREAK_OVERTIME
     val endsAt: Long get() = if (!paused && phaseMs > 0) phaseStart + phaseMs else 0L
@@ -224,34 +225,77 @@ object Core {
     /**
      * Freeze the session where it stands (going out, something came up): the clock
      * stops, apps open, and the paused stretch counts as neither focus nor break.
-     * Countdown phases store the time left; overtime stores its elapsed time.
-     * Focus, overtime and break can pause; OPEN already waits for the user.
+     * Focus stores the time left, overtime its elapsed time; resume restores both.
+     * Pausing during a BREAK kills the break instead: the break time taken banks,
+     * and the flags already on the session (nextRound / earlyBreak / longBreak)
+     * remember what resume does next. OPEN already waits for the user.
      */
     fun pause(a: Active, now: Long): Active? {
         if (a.paused) return null
-        val frozen = when (a.phase) {
-            Phase.FOCUS, Phase.BREAK -> (a.phaseStart + a.phaseMs - now).coerceIn(0, a.phaseMs)
-            Phase.OVERTIME -> (now - a.phaseStart).coerceAtLeast(0)
-            else -> return null
+        return when (a.phase) {
+            Phase.FOCUS -> a.copy(
+                paused = true, pausedPhase = a.phase, pausedAt = now,
+                pausedRemainingMs = (a.phaseStart + a.phaseMs - now).coerceIn(0, a.phaseMs),
+            )
+            Phase.OVERTIME -> a.copy(
+                paused = true, pausedPhase = a.phase, pausedAt = now,
+                pausedRemainingMs = (now - a.phaseStart).coerceAtLeast(0),
+            )
+            Phase.BREAK -> a.copy(
+                paused = true, pausedPhase = a.phase, pausedAt = now, pausedRemainingMs = 0,
+                breakKilled = true,
+                breakMs = a.breakMs + (now - a.phaseStart).coerceIn(0, a.phaseMs),
+            )
+            else -> null
         }
-        return a.copy(paused = true, pausedPhase = a.phase, pausedRemainingMs = frozen, pausedAt = now)
     }
 
+    /** Paused after a killed break whose next step is ending the session (long / final break). */
+    fun resumeFinishes(a: Active): Boolean =
+        a.paused && (a.pausedPhase ?: a.phase) == Phase.BREAK &&
+            !(a.cycle && a.nextRound && a.round < a.rounds && a.focusMin > 0) &&
+            !(a.earlyBreak && a.focusMin > 0)
+
     /**
-     * Unfreeze: the phase restarts with exactly the time it had when paused, by
-     * shifting phaseStart so all the usual banking math is unchanged. A countdown
-     * paused at zero lands straight in its end transition on the next advance().
+     * Unfreeze. Focus/overtime restart with exactly the time they had when paused,
+     * by shifting phaseStart so the usual banking math is unchanged (a focus block
+     * paused at zero lands in its end transition on the next advance()).
+     * A killed break does not come back: resume starts the next cycle round, or
+     * returns to focus honoring the early-break resume/start-over choice. When the
+     * break was the long/final one this returns null and [resumeFinishes] is true:
+     * the caller finishes and logs the session instead.
      */
     fun resume(a: Active, now: Long): Active? {
         if (!a.paused) return null
         val phase = a.pausedPhase ?: a.phase
+        if (phase == Phase.BREAK) {
+            // A break frozen by an older build has breakKilled=false and its elapsed
+            // time not yet banked; bank it now so the totals stay honest.
+            val base = if (a.breakKilled) a else a.copy(
+                breakMs = a.breakMs + (a.phaseMs - a.pausedRemainingMs).coerceIn(0, a.phaseMs),
+            )
+            val cleared = base.copy(
+                phase = Phase.FOCUS, phaseStart = now, earlyBreak = false,
+                nextRound = false, longBreak = false, breakWarned = false,
+                resumeRemainingMs = 0, paused = false, pausedPhase = null,
+                pausedRemainingMs = 0, pausedAt = 0, breakKilled = false,
+            )
+            return when {
+                a.cycle && a.nextRound && a.round < a.rounds && a.focusMin > 0 ->
+                    cleared.copy(round = a.round + 1, phaseMs = a.focusMin * 60_000L)
+                a.earlyBreak && a.focusMin > 0 -> cleared.copy(
+                    phaseMs = if (a.resumeRemainingMs > 0) a.resumeRemainingMs else a.focusMin * 60_000L,
+                )
+                else -> null   // long / final break: resume finishes the session
+            }
+        }
         val start = when (phase) {
-            Phase.FOCUS, Phase.BREAK -> now - (a.phaseMs - a.pausedRemainingMs).coerceAtLeast(0)
+            Phase.FOCUS -> now - (a.phaseMs - a.pausedRemainingMs).coerceAtLeast(0)
             else -> now - a.pausedRemainingMs.coerceAtLeast(0)   // overtime counts up from where it froze
         }
         return a.copy(
             phase = phase, phaseStart = start,
-            paused = false, pausedPhase = null, pausedRemainingMs = 0, pausedAt = 0,
+            paused = false, pausedPhase = null, pausedRemainingMs = 0, pausedAt = 0, breakKilled = false,
         )
     }
 
@@ -260,9 +304,10 @@ object Core {
         var focus = a.focusMs; var over = a.overtimeMs; var brk = a.breakMs
         if (a.paused) {
             // Only the pre-pause part of the phase counts; the paused stretch is nothing.
+            // A killed break already banked its elapsed time at pause, so it adds no more.
             when (a.pausedPhase ?: a.phase) {
                 Phase.FOCUS -> focus += (a.phaseMs - a.pausedRemainingMs).coerceIn(0, a.phaseMs)
-                Phase.BREAK -> brk += (a.phaseMs - a.pausedRemainingMs).coerceIn(0, a.phaseMs)
+                Phase.BREAK -> if (!a.breakKilled) brk += (a.phaseMs - a.pausedRemainingMs).coerceIn(0, a.phaseMs)
                 Phase.OVERTIME -> over += a.pausedRemainingMs.coerceAtLeast(0)
                 Phase.BREAK_OVERTIME -> brk += a.pausedRemainingMs.coerceAtLeast(0)
                 Phase.OPEN -> focus = a.pausedRemainingMs.coerceAtLeast(0)

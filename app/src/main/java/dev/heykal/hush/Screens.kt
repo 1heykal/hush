@@ -802,7 +802,14 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
             Text(clock, style = T.num, color = c.ink, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
             Text(
                 when {
-                    a.paused -> "Break paused. Apps are open; the timer resumes where it froze."
+                    a.paused -> "Break ended. Apps are open. " + when {
+                        Core.resumeFinishes(a) -> "Resume finishes and logs the session."
+                        a.cycle && a.nextRound -> "Resume starts round ${a.round + 1}."
+                        a.earlyBreak && a.resumeRemainingMs > 0 ->
+                            "Resume continues with ${Core.dur(a.resumeRemainingMs)} left."
+                        a.earlyBreak -> "Resume starts a fresh ${a.focusMin} min focus block."
+                        else -> "Resume picks the session back up."
+                    }
                     a.phase == Phase.BREAK_OVERTIME -> "Break over."
                     a.longBreak -> "Cycle done. Apps are open; the session finishes when this ends."
                     a.nextRound -> "Apps are open. Round ${a.round + 1} starts when this ends, and apps will close."
@@ -822,9 +829,18 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
         }
         Spacer(Modifier.height(16.dp))
         if (a.paused) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            HButton("Resume", { Engine.resume(ctx) }, Modifier.fillMaxWidth())
+            HButton(
+                when {
+                    Core.resumeFinishes(a) -> "Finish & log session"
+                    a.cycle && a.nextRound && (a.pausedPhase ?: a.phase) == Phase.BREAK ->
+                        "Resume · start round ${a.round + 1}"
+                    else -> "Resume"
+                },
+                { Engine.resume(ctx) }, Modifier.fillMaxWidth(),
+            )
             HButton("Jot something down", { jotOpen = true }, Modifier.fillMaxWidth(), Kind.Ghost)
-            HButton("Finish session", { Engine.finish(ctx) }, Modifier.fillMaxWidth(), Kind.Ghost)
+            if (!Core.resumeFinishes(a))
+                HButton("Finish session", { Engine.finish(ctx) }, Modifier.fillMaxWidth(), Kind.Ghost)
         } else when (a.phase) {
             Phase.FOCUS -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 HButton("Jot a distraction", { jotOpen = true }, Modifier.fillMaxWidth(), Kind.Ghost)
