@@ -145,7 +145,7 @@ object Widgets {
             }
             Phase.BREAK, Phase.BREAK_OVERTIME -> RemoteViews(c.packageName, R.layout.w_focus_break).apply {
                 val over = a.phase == Phase.BREAK_OVERTIME
-                setTextViewText(R.id.w_tag, if (over) "BREAK OVERTIME" else "BREAK")
+                setTextViewText(R.id.w_tag, if (over) "BREAK OVER" else "BREAK")
                 if (over) {
                     setChronometer(R.id.w_clock, el - (now - a.phaseStart), "+%s", true)
                     setChronometerCountDown(R.id.w_clock, false)
@@ -155,11 +155,15 @@ object Widgets {
                 }
                 setTextViewText(R.id.w_title, if (a.longBreak) "Long break" else "Break")
                 when {
+                    a.cycle && a.nextRound && over -> {
+                        // Legacy phase: advance() migrates it into the next round on the next tick.
+                        setTextViewText(R.id.w_sub, "Round ${a.round + 1} starting")
+                        setTextViewText(R.id.w_btn1, "Finish")
+                        setOnClickPendingIntent(R.id.w_btn1, act(c, ACT_FINISH))
+                    }
                     a.cycle && a.nextRound -> {
-                        setTextViewText(R.id.w_sub,
-                            if (over) "Apps open until round ${a.round + 1}"
-                            else "Round ${a.round + 1} when you're ready")
-                        setTextViewText(R.id.w_btn1, "Start round ${a.round + 1}")
+                        setTextViewText(R.id.w_sub, "Round ${a.round + 1} at ${hhmm(a.endsAt)} - apps close")
+                        setTextViewText(R.id.w_btn1, "Start round ${a.round + 1} now")
                         setOnClickPendingIntent(R.id.w_btn1, act(c, ACT_NEXT_ROUND))
                     }
                     a.earlyBreak -> {
@@ -169,7 +173,7 @@ object Widgets {
                     }
                     a.longBreak -> {
                         setTextViewText(R.id.w_sub,
-                            if (over) "Finish when you're ready" else "Break overtime after ${hhmm(a.endsAt)}")
+                            if (over) "Finishing" else "Session finishes at ${hhmm(a.endsAt)}")
                         setTextViewText(R.id.w_btn1, "Finish")
                         setOnClickPendingIntent(R.id.w_btn1, act(c, ACT_FINISH))
                     }

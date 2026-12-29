@@ -75,14 +75,15 @@ object Notifier {
                 }
             else "Overtime" to "${a.title} - still blocking"
             Phase.BREAK -> (if (a.longBreak) "Long break" else "Break") + roundTag to when {
-                a.longBreak -> "Apps are open. Break overtime follows; finish when you're ready."
-                a.nextRound -> "Apps are open. Round ${a.round + 1} of ${a.rounds} starts when you tap Start round."
+                a.longBreak -> "Apps are open. The session finishes when the timer ends."
+                a.nextRound -> "Apps are open. Round ${a.round + 1} of ${a.rounds} starts when the timer ends, and apps will close."
                 a.earlyBreak -> "Apps are open. A fresh ${a.focusMin} min focus block starts when the timer ends."
                 else -> "Apps are open. Back to it when the timer ends."
             }
-            Phase.BREAK_OVERTIME -> (if (a.longBreak) "Long break overtime" else "Break overtime") + roundTag to
-                if (a.nextRound) "Apps are open until you start round ${a.round + 1} of ${a.rounds}."
-                else "Apps are open. Finish when you're ready."
+            // Legacy phase: advance() migrates it into the next round / finish on the next tick.
+            Phase.BREAK_OVERTIME -> "Break over" + roundTag to
+                if (a.nextRound) "Round ${a.round + 1} of ${a.rounds} is starting."
+                else "The session is finishing."
             Phase.OPEN -> "Blocking" to "${a.title} - until you resume"
         }
         val b = NotificationCompat.Builder(ctx, SESSION)
@@ -124,10 +125,7 @@ object Notifier {
                 a.longBreak -> act(Widgets.ACT_FINISH, "Finish")
                 else -> act(Widgets.ACT_FINISH, "Skip break")
             }
-            Phase.BREAK_OVERTIME -> {
-                if (a.nextRound) act(Widgets.ACT_NEXT_ROUND, "Start round ${a.round + 1}")
-                act(Widgets.ACT_FINISH, "Finish")
-            }
+            Phase.BREAK_OVERTIME -> act(Widgets.ACT_FINISH, "Finish")
             Phase.OPEN -> {}
         }
         return b.build()
@@ -401,8 +399,8 @@ object Engine {
                 }
                 Notifier.alert(ctx, Store.data.value.prefs.breakTone, "Break ends in 1 minute",
                     when {
-                        a.longBreak -> "Break overtime follows; finish when you're ready."
-                        a.cycle && a.nextRound -> "Round ${a.round + 1} of ${a.rounds} is next. Apps stay open until you start it."
+                        a.longBreak -> "The session finishes when the timer does."
+                        a.cycle && a.nextRound -> "Round ${a.round + 1} of ${a.rounds} starts soon. Apps will close."
                         a.earlyBreak -> "A fresh ${a.focusMin} min focus block starts soon. Apps will close."
                         else -> "The session ends when the timer does."
                     })
@@ -433,13 +431,12 @@ object Engine {
                     a.breakMin > 0 -> "Overtime is running. Take your ${a.breakMin} min break or finish."
                     else -> "Overtime is running. Finish when you're ready."
                 })
-            Note.BREAK_DONE -> Notifier.alert(ctx, p.breakTone,
-                if (next?.phase == Phase.BREAK_OVERTIME) "Break's over — overtime" else "Break's over",
+            Note.BREAK_DONE -> Notifier.alert(ctx, p.breakTone, "Break's over",
                 when {
+                    next != null && a.cycle && a.nextRound ->
+                        "Round ${next.round} of ${a.rounds} started. Apps blocked again."
+                    next == null && a.longBreak -> "Cycle complete. Session logged."
                     next == null -> "Ready for another round?"
-                    next.phase == Phase.BREAK_OVERTIME && a.nextRound ->
-                        "Apps stay open. Start round ${a.round + 1} of ${a.rounds} when you're ready."
-                    next.phase == Phase.BREAK_OVERTIME -> "Apps stay open. Finish when you're ready."
                     a.earlyBreak -> "New ${a.focusMin} min focus block started. Apps blocked again."
                     else -> "Ready for another round?"
                 })

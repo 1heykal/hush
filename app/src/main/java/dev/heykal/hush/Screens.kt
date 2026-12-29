@@ -615,12 +615,16 @@ private fun ParkedCard(jots: List<Jot>) {
             Engine.attachJotImage(ctx, id, name)
         else JotImages.delete(ctx, name)
     }
+    var jotOpen by remember { mutableStateOf(false) }
+    if (jotOpen) JotDialog { jotOpen = false }
     viewing?.let { JotImageViewer(it) { viewing = null } }
     if (open.isEmpty()) return
 
     HCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("PARKED FOR LATER", style = T.label, color = c.clay, modifier = Modifier.weight(1f))
+            JotAction(G.Plus, "Jot") { jotOpen = true }
+            Spacer(Modifier.width(8.dp))
             JotAction(G.Copy, "Copy all") { copyAllJots(ctx, open) }
         }
         Spacer(Modifier.height(6.dp))
@@ -713,7 +717,7 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
     val now by rememberNow()
     val elapsed = now - a.phaseStart
     val remaining = a.endsAt - now
-    val tag = when (a.phase) { Phase.FOCUS -> "FOCUS"; Phase.OVERTIME -> "OVERTIME"; Phase.BREAK -> "BREAK"; Phase.BREAK_OVERTIME -> "BREAK OVERTIME"; Phase.OPEN -> "BLOCKING" }
+    val tag = when (a.phase) { Phase.FOCUS -> "FOCUS"; Phase.OVERTIME -> "OVERTIME"; Phase.BREAK -> "BREAK"; Phase.BREAK_OVERTIME -> "BREAK OVER"; Phase.OPEN -> "BLOCKING" }
     val clock = when (a.phase) {
         Phase.FOCUS, Phase.BREAK -> Core.clock(remaining)
         Phase.OVERTIME, Phase.BREAK_OVERTIME -> "+" + Core.clock(elapsed)
@@ -756,12 +760,10 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
                     a.longBreak && a.phase == Phase.OVERTIME ->
                         if (a.longBreakMin > 0) "Round ${a.round} of ${a.rounds} done · long break next"
                         else "Round ${a.round} of ${a.rounds} done · finish when ready"
-                    a.longBreak && a.phase == Phase.BREAK_OVERTIME -> "Long break done · finish when ready"
                     a.longBreak -> "Long break · cycle complete"
                     a.nextRound && a.phase == Phase.OVERTIME ->
                         if (a.breakMin > 0) "Round ${a.round} of ${a.rounds} done · break next"
                         else "Round ${a.round} of ${a.rounds} done · round ${a.round + 1} next"
-                    a.nextRound && a.phase == Phase.BREAK_OVERTIME -> "Break done · round ${a.round + 1} next"
                     a.nextRound -> "Round ${a.round} of ${a.rounds} done · round ${a.round + 1} next"
                     else -> "Round ${a.round} of ${a.rounds}"
                 },
@@ -772,12 +774,9 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
             Text(clock, style = T.num, color = c.ink, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
             Text(
                 when {
-                    a.phase == Phase.BREAK_OVERTIME && a.nextRound ->
-                        "Break overtime. Apps are open until you start round ${a.round + 1}."
-                    a.phase == Phase.BREAK_OVERTIME ->
-                        "Break overtime. Apps are open; finish when you're ready."
-                    a.longBreak -> "Cycle done. Apps are open; break overtime follows, finish when ready."
-                    a.nextRound -> "Apps are open. Break overtime follows; round ${a.round + 1} starts when you tap it."
+                    a.phase == Phase.BREAK_OVERTIME -> "Break over."
+                    a.longBreak -> "Cycle done. Apps are open; the session finishes when this ends."
+                    a.nextRound -> "Apps are open. Round ${a.round + 1} starts when this ends, and apps will close."
                     a.earlyBreak -> "Apps are open. A fresh ${a.focusMin} min focus block starts when this ends."
                     else -> "Apps are open. Stretch, drink water."
                 },
@@ -823,21 +822,25 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
                         if (a.cycle && !(a.round >= a.rounds && a.longBreakMin <= 0)) Kind.Ghost else Kind.Primary)
                 }
             }
-            Phase.BREAK -> when {
-                a.cycle && a.nextRound -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    HButton("Start round ${a.round + 1} now", { Engine.startNextRound(ctx) }, Modifier.weight(1f))
-                    HButton("Finish", { Engine.finish(ctx) }, Modifier.weight(1f), Kind.Ghost)
+            Phase.BREAK -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                HButton("Jot something down", { jotOpen = true }, Modifier.fillMaxWidth(), Kind.Ghost)
+                when {
+                    a.cycle && a.nextRound -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        HButton("Start round ${a.round + 1} now", { Engine.startNextRound(ctx) }, Modifier.weight(1f))
+                        HButton("Finish", { Engine.finish(ctx) }, Modifier.weight(1f), Kind.Ghost)
+                    }
+                    a.earlyBreak -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        HButton("Start focus now", { Engine.skipBreak(ctx) }, Modifier.weight(1f))
+                        HButton("Finish", { Engine.finish(ctx) }, Modifier.weight(1f), Kind.Ghost)
+                    }
+                    else -> HButton(if (a.longBreak) "Finish" else "Skip break", { Engine.finish(ctx) }, Modifier.fillMaxWidth(), Kind.Ghost)
                 }
-                a.earlyBreak -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    HButton("Start focus now", { Engine.skipBreak(ctx) }, Modifier.weight(1f))
-                    HButton("Finish", { Engine.finish(ctx) }, Modifier.weight(1f), Kind.Ghost)
-                }
-                else -> HButton(if (a.longBreak) "Finish" else "Skip break", { Engine.finish(ctx) }, Modifier.fillMaxWidth(), Kind.Ghost)
             }
-            Phase.BREAK_OVERTIME -> if (a.nextRound) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                HButton("Start round ${a.round + 1}", { Engine.startNextRound(ctx) }, Modifier.weight(1f))
-                HButton("Finish", { Engine.finish(ctx) }, Modifier.weight(1f), Kind.Ghost)
-            } else HButton("Finish", { Engine.finish(ctx) }, Modifier.fillMaxWidth())
+            // Legacy phase: advance() migrates it on the next tick; Finish still works meanwhile.
+            Phase.BREAK_OVERTIME -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                HButton("Jot something down", { jotOpen = true }, Modifier.fillMaxWidth(), Kind.Ghost)
+                HButton("Finish", { Engine.finish(ctx) }, Modifier.fillMaxWidth())
+            }
         }
     }
 }
@@ -911,6 +914,16 @@ fun TasksScreen(onStarted: () -> Unit) {
             }
         }
     }
+    val routineImportLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            val text = runCatching {
+                ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
+            }.getOrNull()
+            Toast.makeText(ctx, importJsonFile(ctx, text), Toast.LENGTH_LONG).show()
+        }
+    }
     var showSaved by rememberSaveable { mutableStateOf(false) }
     if (showSaved) { SavedScreen { showSaved = false }; return }
 
@@ -939,6 +952,10 @@ fun TasksScreen(onStarted: () -> Unit) {
             item(key = "routines_head") {
                 Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(if (c.style == 7) "> routines" else c.cased("ROUTINES"), style = c.labelStyle, color = c.muted, modifier = Modifier.weight(1f))
+                    IconBtn(G.Download, { routineImportLauncher.launch(arrayOf("*/*")) }, tint = c.muted)
+                    Spacer(Modifier.width(6.dp))
+                    IconBtn(G.Upload, { exportRoutinesFile(ctx) }, tint = c.muted)
+                    Spacer(Modifier.width(8.dp))
                     Chip("New routine", false) { creatingRoutine = true }
                 }
             }
@@ -1224,7 +1241,7 @@ private fun TaskEditor(task: Task?, defFocus: Int, defBreak: Int, onSave: (Task)
                 }
                 Text("Tap a number to type exact minutes, like 33 focus and 7 break.", style = T.small, color = c.muted)
                 Text(
-                    if (cycle) "Each round blocks into overtime until you start the break; breaks run into overtime until you start the next round."
+                    if (cycle) "Each round blocks into overtime until you start the break; when a break ends, the next round starts and apps close."
                     else "When focus ends, blocking carries on as overtime until you take your break or finish.",
                     style = T.small, color = c.muted,
                 )
@@ -1877,6 +1894,35 @@ private fun StylePreview(style: Int, dark: Boolean) {
 
 // ---------------------------------------------------------------- settings
 
+// One sniff for every JSON import: routines file if it carries routines
+// with tasks, otherwise a suggestions file. Returns the toast line.
+// Shared by Settings and the Routines header in Tasks.
+private fun importJsonFile(ctx: Context, text: String?): String {
+    if (text == null) return "Couldn't read that file"
+    RoutineIO.importText(text)?.let { return RoutineIO.summary(it) }
+    val n = Daily.import(ctx, text)
+    return if (n > 0) "Suggestions updated: $n entries"
+    else "That file isn't a valid suggestions or routines file"
+}
+
+private fun exportRoutinesFile(ctx: Context) {
+    val text = RoutineIO.exportText()
+    if (text == null) {
+        Toast.makeText(ctx, "No routines to export yet", Toast.LENGTH_LONG).show(); return
+    }
+    runCatching {
+        val dir = java.io.File(ctx.cacheDir, "exports").apply { mkdirs() }
+        val f = java.io.File(dir, "hush-routines.json").apply { writeText(text) }
+        val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "dev.heykal.hush.files", f)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "application/json"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        ctx.startActivity(Intent.createChooser(send, "Export routines"))
+    }.onFailure { Toast.makeText(ctx, "Couldn't export routines", Toast.LENGTH_LONG).show() }
+}
+
 @Composable
 fun SettingsScreen(perms: PermState, fix: Fixes, onBack: () -> Unit, onExport: () -> Unit, onImport: () -> Unit) {
     val c = H.c
@@ -1885,34 +1931,6 @@ fun SettingsScreen(perms: PermState, fix: Fixes, onBack: () -> Unit, onExport: (
     val p = d.prefs
     var confirmImport by remember { mutableStateOf(false) }
     fun set(f: (Prefs) -> Prefs) = Store.update { it.copy(prefs = f(it.prefs)) }
-
-    // One sniff for every JSON import: routines file if it carries routines
-    // with tasks, otherwise a suggestions file. Returns the toast line.
-    fun importJsonFile(text: String?): String {
-        if (text == null) return "Couldn't read that file"
-        RoutineIO.importText(text)?.let { return RoutineIO.summary(it) }
-        val n = Daily.import(ctx, text)
-        return if (n > 0) "Suggestions updated: $n entries"
-        else "That file isn't a valid suggestions or routines file"
-    }
-
-    fun exportRoutines() {
-        val text = RoutineIO.exportText()
-        if (text == null) {
-            Toast.makeText(ctx, "No routines to export yet", Toast.LENGTH_LONG).show(); return
-        }
-        runCatching {
-            val dir = java.io.File(ctx.cacheDir, "exports").apply { mkdirs() }
-            val f = java.io.File(dir, "hush-routines.json").apply { writeText(text) }
-            val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "dev.heykal.hush.files", f)
-            val send = Intent(Intent.ACTION_SEND).apply {
-                type = "application/json"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            ctx.startActivity(Intent.createChooser(send, "Export routines"))
-        }.onFailure { Toast.makeText(ctx, "Couldn't export routines", Toast.LENGTH_LONG).show() }
-    }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Header("Settings", back = onBack)
@@ -2033,12 +2051,12 @@ fun SettingsScreen(perms: PermState, fix: Fixes, onBack: () -> Unit, onExport: (
                         val text = runCatching {
                             ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
                         }.getOrNull()
-                        Toast.makeText(ctx, importJsonFile(text), Toast.LENGTH_LONG).show()
+                        Toast.makeText(ctx, importJsonFile(ctx, text), Toast.LENGTH_LONG).show()
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     HButton("Import routines", { routineLauncher.launch(arrayOf("*/*")) }, Modifier.weight(1f), Kind.Soft)
-                    HButton("Export routines", { exportRoutines() }, Modifier.weight(1f), Kind.Ghost)
+                    HButton("Export routines", { exportRoutinesFile(ctx) }, Modifier.weight(1f), Kind.Ghost)
                 }
             }
             HCard {
@@ -2059,7 +2077,7 @@ fun SettingsScreen(perms: PermState, fix: Fixes, onBack: () -> Unit, onExport: (
                         val text = runCatching {
                             ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
                         }.getOrNull()
-                        Toast.makeText(ctx, importJsonFile(text), Toast.LENGTH_LONG).show()
+                        Toast.makeText(ctx, importJsonFile(ctx, text), Toast.LENGTH_LONG).show()
                     }
                 }
                 HButton("Import suggestions file", { sugLauncher.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth(), Kind.Soft)

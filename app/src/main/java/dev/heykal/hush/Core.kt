@@ -16,7 +16,7 @@ data class Active(
     val title: String,
     val startedAt: Long,
     val phaseStart: Long,
-    val phaseMs: Long,          // planned length of this phase; 0 = counts up (OPEN, OVERTIME, BREAK_OVERTIME)
+    val phaseMs: Long,          // planned length of this phase; 0 = counts up (OPEN, OVERTIME; BREAK_OVERTIME is legacy)
     val breakMin: Int,
     val focusMs: Long = 0,      // focus time banked from finished blocks
     val overtimeMs: Long = 0,   // overtime banked from finished overtime stretches
@@ -51,7 +51,7 @@ object Core {
 
     fun open(title: String, now: Long) = Active(Phase.OPEN, null, title, now, now, 0, 0)
 
-    /** Pomodoro cycle: overtime waits for the user between rounds and breaks; a long break ends it. */
+    /** Pomodoro cycle: focus overtime waits for the user to start the break; breaks end on time. */
     fun cycle(title: String, taskId: String?, minutes: Int, breakMin: Int, rounds: Int, longBreakMin: Int, now: Long, routineId: String? = null) =
         Active(
             Phase.FOCUS, taskId, title, now, now, minutes * 60_000L, breakMin, focusMin = minutes,
@@ -75,16 +75,32 @@ object Core {
                 ),
                 null, Note.FOCUS_DONE,
             )
-            // A cycle break (round break or long break) rolls into break overtime and
-            // stays unlocked until the user starts the next round or finishes. This
-            // also migrates a pre-overtime cycle break persisted with earlyBreak=true.
-            a.cycle && a.phase == Phase.BREAK && (a.nextRound || a.longBreak) && now >= end -> Advance(
+            // Cycle breaks have no overtime: a round break rolls straight into the
+            // next round and re-locks; the long break finishes the session. This
+            // also covers a legacy cycle break persisted with earlyBreak=true.
+            a.cycle && a.phase == Phase.BREAK && a.nextRound && a.round < a.rounds && a.focusMin > 0 && now >= end -> Advance(
                 a.copy(
-                    phase = Phase.BREAK_OVERTIME, phaseStart = end, phaseMs = 0,
-                    earlyBreak = false, breakMs = a.breakMs + a.phaseMs,
+                    phase = Phase.FOCUS, phaseStart = end, phaseMs = a.focusMin * 60_000L,
+                    round = a.round + 1, earlyBreak = false, nextRound = false, longBreak = false,
+                    breakWarned = false, breakMs = a.breakMs + a.phaseMs,
                 ),
                 null, Note.BREAK_DONE,
             )
+            a.cycle && a.phase == Phase.BREAK && a.longBreak && now >= end ->
+                Advance(null, finish(a, end), Note.BREAK_DONE)
+            // Persisted break overtime from before this change migrates at once:
+            // into the next round, or finishing after the long break. The extra
+            // break time taken banks as break time.
+            a.phase == Phase.BREAK_OVERTIME && a.cycle && a.nextRound && a.round < a.rounds && a.focusMin > 0 -> Advance(
+                a.copy(
+                    phase = Phase.FOCUS, phaseStart = now, phaseMs = a.focusMin * 60_000L,
+                    round = a.round + 1, earlyBreak = false, nextRound = false, longBreak = false,
+                    breakWarned = false,
+                    breakMs = a.breakMs + (now - a.phaseStart).coerceAtLeast(0),
+                ),
+                null, Note.BREAK_DONE,
+            )
+            a.phase == Phase.BREAK_OVERTIME -> Advance(null, finish(a, now), Note.BREAK_DONE)
             // An early break is unchanged: it rolls straight into a fresh full focus
             // block (same round in a cycle) and re-locks.
             a.phase == Phase.BREAK && a.earlyBreak && a.focusMin > 0 && now >= end -> Advance(
@@ -124,7 +140,8 @@ object Core {
 
     /**
      * Start the next cycle round by hand: from focus overtime when the round break
-     * is zero-length, by cutting a round break short, or from break overtime.
+     * is zero-length, or by cutting a round break short. (A break that runs out
+     * starts the next round itself in advance().)
      * Focus overtime banks as overtime; break time taken banks as break time.
      */
     fun startNextRound(a: Active, now: Long): Active? {
@@ -135,8 +152,6 @@ object Core {
                 else a.copy(overtimeMs = a.overtimeMs + spent)
             Phase.BREAK -> if (!a.nextRound) return null
                 else a.copy(breakMs = a.breakMs + minOf(spent, a.phaseMs))
-            Phase.BREAK_OVERTIME -> if (!a.nextRound) return null
-                else a.copy(breakMs = a.breakMs + spent)
             else -> return null
         }
         return banked.copy(
@@ -197,7 +212,7 @@ object Core {
             Phase.OPEN -> focus = spent
             Phase.OVERTIME -> over += spent
             Phase.BREAK -> brk += minOf(spent, a.phaseMs)
-            Phase.BREAK_OVERTIME -> brk += spent   // planned break was banked on entry
+            Phase.BREAK_OVERTIME -> brk += spent   // legacy phase; planned break was banked on entry
         }
         return SessionLog(UUID.randomUUID().toString(), a.title, a.startedAt, now, focus, over, brk, a.blocks, a.phase == Phase.OPEN)
     }
