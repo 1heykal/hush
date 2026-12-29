@@ -60,7 +60,9 @@ data class Routine(
 }
 
 data class SavedItem(val kind: String, val title: String, val why: String, val url: String, val at: Long)
-data class Jot(val id: String, val text: String, val at: Long, val done: Boolean = false)  // parked distraction
+// Parked distraction. image is a bare filename under filesDir/jots/ (see JotImages);
+// the file itself is NOT in the JSON backup, only this name travels with it.
+data class Jot(val id: String, val text: String, val at: Long, val done: Boolean = false, val image: String? = null)
 data class DayStat(val screenMs: Long, val top: Map<String, Long>)
 data class SleepLog(val start: Long, val end: Long) {
     val ms: Long get() = (end - start).coerceAtLeast(0)
@@ -154,7 +156,8 @@ object Codec {
         o.put("saved", JSONArray().also { a -> d.saved.forEach { a.put(JSONObject()
             .put("kind", it.kind).put("title", it.title).put("why", it.why).put("url", it.url).put("at", it.at)) } })
         o.put("jots", JSONArray().also { a -> d.jots.forEach { a.put(JSONObject()
-            .put("id", it.id).put("text", it.text).put("at", it.at).put("done", it.done)) } })
+            .put("id", it.id).put("text", it.text).put("at", it.at).put("done", it.done)
+            .put("image", it.image ?: JSONObject.NULL)) } })
         o.put("pendingRating", d.pendingRating ?: JSONObject.NULL)
         o.put("routines", JSONArray().also { a -> d.routines.forEach { a.put(JSONObject()
             .put("id", it.id).put("name", it.name).put("taskIds", JSONArray(it.taskIds))
@@ -235,7 +238,10 @@ object Codec {
         val saved = ArrayList<SavedItem>()
         o.optJSONArray("saved").each { saved.add(SavedItem(it.optString("kind"), it.optString("title"), it.optString("why"), it.optString("url"), it.optLong("at"))) }
         val jots = ArrayList<Jot>()
-        o.optJSONArray("jots").each { jots.add(Jot(it.optString("id").ifBlank { UUID.randomUUID().toString() }, it.optString("text"), it.optLong("at"), it.optBoolean("done"))) }
+        o.optJSONArray("jots").each { jots.add(Jot(it.optString("id").ifBlank { UUID.randomUUID().toString() }, it.optString("text"), it.optLong("at"), it.optBoolean("done"),
+            // Optional (older saves/backups have no image). Basename only: a
+            // restored backup must never point outside filesDir/jots/.
+            if (it.isNull("image")) null else File(it.optString("image")).name.ifBlank { null })) }
         val routines = ArrayList<Routine>()
         o.optJSONArray("routines").each { r ->
             fun ids(key: String): List<String> {
@@ -258,6 +264,93 @@ object Codec {
             jots, if (o.isNull("pendingRating")) null else o.optString("pendingRating").ifBlank { null },
             routines,
         )
+    }
+}
+
+
+/**
+ * Jot image files: copied into filesDir/jots/ so a jot keeps its picture even if
+ * the original leaves the gallery. Only the filename is stored on the Jot (and in
+ * the JSON backup); the image bytes are not backed up.
+ */
+object JotImages {
+    fun dir(ctx: Context): File = File(ctx.filesDir, "jots").apply { mkdirs() }
+
+    /** Filename is always reduced to its basename, never a path. */
+    fun file(ctx: Context, name: String): File = File(dir(ctx), File(name).name)
+
+    fun delete(ctx: Context, name: String?) {
+        if (!name.isNullOrBlank()) runCatching { file(ctx, name).delete() }
+    }
+
+    private fun extFor(mime: String?): String = when (mime?.lowercase()) {
+        "image/png" -> "png"; "image/webp" -> "webp"; "image/gif" -> "gif"
+        "image/heic" -> "heic"; "image/heif" -> "heif"; "image/bmp" -> "bmp"
+        else -> "jpg"
+    }
+
+    fun mimeFor(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
+        "png" -> "image/png"; "webp" -> "image/webp"; "gif" -> "image/gif"
+        "heic" -> "image/heic"; "heif" -> "image/heif"; "bmp" -> "image/bmp"
+        else -> "image/jpeg"
+    }
+
+    /** Copy a picked image into jot storage. Returns the stored filename, or null. Blocking: call off the main thread. */
+    fun importUri(ctx: Context, uri: android.net.Uri): String? {
+        val mime = runCatching { ctx.contentResolver.getType(uri) }.getOrNull()
+        if (mime != null && !mime.startsWith("image/")) return null
+        val name = "jot_${UUID.randomUUID()}.${extFor(mime)}"
+        val out = file(ctx, name)
+        val ok = runCatching {
+            ctx.contentResolver.openInputStream(uri)?.use { input ->
+                out.outputStream().use { input.copyTo(it) }
+            } != null && out.length() > 0
+        }.getOrDefault(false)
+        if (!ok) { runCatching { out.delete() }; return null }
+        return name
+    }
+
+    /** Empty file for the camera to write into via FileProvider (files-path "jots"). */
+    fun newCapture(ctx: Context): File = file(ctx, "jot_${UUID.randomUUID()}.jpg")
+
+    /** Copy the stored image into Pictures/Hush in the gallery. Blocking: call off the main thread. */
+    fun saveToGallery(ctx: Context, name: String): Boolean {
+        val src = file(ctx, name)
+        if (!src.exists() || src.length() == 0L) return false
+        val display = "hush-${src.name}"
+        return runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, display)
+                    put(android.provider.MediaStore.Images.Media.MIME_TYPE, mimeFor(name))
+                    put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Hush")
+                    put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val uri = ctx.contentResolver.insert(
+                    android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+                val written = ctx.contentResolver.openOutputStream(uri)?.use { out ->
+                    src.inputStream().use { it.copyTo(out) }; true
+                } ?: false
+                if (!written) { ctx.contentResolver.delete(uri, null, null); return false }
+                values.clear()
+                values.put(android.provider.MediaStore.Images.Media.IS_PENDING, 0)
+                ctx.contentResolver.update(uri, values, null, null)
+                true
+            } else {
+                // Pre-29 needs legacy storage access Hush doesn't hold; try anyway
+                // and report failure honestly instead of pretending it saved.
+                @Suppress("DEPRECATION")
+                val dir = File(android.os.Environment.getExternalStoragePublicDirectory(
+                    android.os.Environment.DIRECTORY_PICTURES), "Hush").apply { mkdirs() }
+                val dst = File(dir, display)
+                src.inputStream().use { input -> dst.outputStream().use { input.copyTo(it) } }
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Images.Media.DATA, dst.absolutePath)
+                    put(android.provider.MediaStore.Images.Media.MIME_TYPE, mimeFor(name))
+                }
+                ctx.contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) != null
+            }
+        }.getOrDefault(false)
     }
 }
 

@@ -36,6 +36,7 @@ object Widgets {
     const val ACT_BREAK = "dev.heykal.hush.WIDGET_BREAK"
     const val ACT_EARLY_BREAK = "dev.heykal.hush.WIDGET_EARLY_BREAK"
     const val ACT_SKIP_BREAK = "dev.heykal.hush.WIDGET_SKIP_BREAK"
+    const val ACT_NEXT_ROUND = "dev.heykal.hush.WIDGET_NEXT_ROUND"
     const val ACT_FINISH = "dev.heykal.hush.WIDGET_FINISH"
     const val ACT_REFRESH = "dev.heykal.hush.WIDGET_REFRESH"
     const val ACT_SLEEP_STOP = "dev.heykal.hush.SLEEP_STOP"
@@ -119,25 +120,64 @@ object Widgets {
                 setChronometer(R.id.w_clock, el - (now - a.phaseStart), "+%s", true)
                 setChronometerCountDown(R.id.w_clock, false)
                 setTextViewText(R.id.w_title, a.title)
-                setTextViewText(R.id.w_sub, "Focus done. Still blocking.")
-                if (a.breakMin > 0) {
-                    setTextViewText(R.id.w_btn1, "Break")
-                    setOnClickPendingIntent(R.id.w_btn1, act(c, ACT_BREAK))
-                } else setViewVisibility(R.id.w_btn1, View.GONE)
+                setTextViewText(R.id.w_sub,
+                    if (a.cycle) "Round ${a.round} done. Still blocking." else "Focus done. Still blocking.")
+                when {
+                    a.cycle && a.round < a.rounds && a.breakMin <= 0 -> {
+                        setTextViewText(R.id.w_btn1, "Start round ${a.round + 1}")
+                        setOnClickPendingIntent(R.id.w_btn1, act(c, ACT_NEXT_ROUND))
+                    }
+                    a.cycle && a.round >= a.rounds && a.longBreakMin <= 0 ->
+                        setViewVisibility(R.id.w_btn1, View.GONE)
+                    a.cycle -> {
+                        setTextViewText(R.id.w_btn1,
+                            if (a.round >= a.rounds) "Start long break" else "Start break")
+                        setOnClickPendingIntent(R.id.w_btn1, act(c, ACT_BREAK))
+                    }
+                    a.breakMin > 0 -> {
+                        setTextViewText(R.id.w_btn1, "Break")
+                        setOnClickPendingIntent(R.id.w_btn1, act(c, ACT_BREAK))
+                    }
+                    else -> setViewVisibility(R.id.w_btn1, View.GONE)
+                }
                 setOnClickPendingIntent(R.id.w_btn2, act(c, ACT_FINISH))
                 setOnClickPendingIntent(R.id.w_root, home)
             }
-            Phase.BREAK -> RemoteViews(c.packageName, R.layout.w_focus_break).apply {
-                setChronometer(R.id.w_clock, el + (a.endsAt - now), null, true)
-                setChronometerCountDown(R.id.w_clock, true)
-                setTextViewText(R.id.w_title, "Break")
-                if (a.earlyBreak) {
-                    setTextViewText(R.id.w_sub, "New ${a.focusMin} min block at ${hhmm(a.endsAt)}")
-                    setTextViewText(R.id.w_btn1, "Start focus now")
-                    setOnClickPendingIntent(R.id.w_btn1, act(c, ACT_SKIP_BREAK))
+            Phase.BREAK, Phase.BREAK_OVERTIME -> RemoteViews(c.packageName, R.layout.w_focus_break).apply {
+                val over = a.phase == Phase.BREAK_OVERTIME
+                setTextViewText(R.id.w_tag, if (over) "BREAK OVERTIME" else "BREAK")
+                if (over) {
+                    setChronometer(R.id.w_clock, el - (now - a.phaseStart), "+%s", true)
+                    setChronometerCountDown(R.id.w_clock, false)
                 } else {
-                    setTextViewText(R.id.w_sub, "Back to it at ${hhmm(a.endsAt)}")
-                    setOnClickPendingIntent(R.id.w_btn1, act(c, ACT_FINISH))
+                    setChronometer(R.id.w_clock, el + (a.endsAt - now), null, true)
+                    setChronometerCountDown(R.id.w_clock, true)
+                }
+                setTextViewText(R.id.w_title, if (a.longBreak) "Long break" else "Break")
+                when {
+                    a.cycle && a.nextRound -> {
+                        setTextViewText(R.id.w_sub,
+                            if (over) "Apps open until round ${a.round + 1}"
+                            else "Round ${a.round + 1} when you're ready")
+                        setTextViewText(R.id.w_btn1, "Start round ${a.round + 1}")
+                        setOnClickPendingIntent(R.id.w_btn1, act(c, ACT_NEXT_ROUND))
+                    }
+                    a.earlyBreak -> {
+                        setTextViewText(R.id.w_sub, "New ${a.focusMin} min block at ${hhmm(a.endsAt)}")
+                        setTextViewText(R.id.w_btn1, "Start focus now")
+                        setOnClickPendingIntent(R.id.w_btn1, act(c, ACT_SKIP_BREAK))
+                    }
+                    a.longBreak -> {
+                        setTextViewText(R.id.w_sub,
+                            if (over) "Finish when you're ready" else "Break overtime after ${hhmm(a.endsAt)}")
+                        setTextViewText(R.id.w_btn1, "Finish")
+                        setOnClickPendingIntent(R.id.w_btn1, act(c, ACT_FINISH))
+                    }
+                    else -> {
+                        setTextViewText(R.id.w_sub, "Back to it at ${hhmm(a.endsAt)}")
+                        setTextViewText(R.id.w_btn1, "End session")
+                        setOnClickPendingIntent(R.id.w_btn1, act(c, ACT_FINISH))
+                    }
                 }
                 setOnClickPendingIntent(R.id.w_root, home)
             }
@@ -386,6 +426,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
             Widgets.ACT_BREAK -> Engine.toBreak(ctx)
             Widgets.ACT_EARLY_BREAK -> Engine.earlyBreak(ctx)
             Widgets.ACT_SKIP_BREAK -> Engine.skipBreak(ctx)
+            Widgets.ACT_NEXT_ROUND -> Engine.startNextRound(ctx)
             Widgets.ACT_FINISH -> Engine.finish(ctx)
             Widgets.ACT_SLEEP_STOP -> Engine.stopSleep(ctx)
             Widgets.ACT_SLEEP_KEEP -> Engine.keepSleeping(ctx)

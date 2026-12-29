@@ -1,6 +1,10 @@
 package dev.heykal.hush
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.widget.Toast
@@ -32,11 +36,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.time.Instant
@@ -181,7 +188,7 @@ fun TodayScreen(perms: PermState, fix: Fixes, goTab: (Int) -> Unit, openSettings
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text("Pomodoro cycles", style = T.body, color = c.ink)
-                                Text("Rounds auto-switch; long break at the end", style = T.small, color = c.muted)
+                                Text("Overtime waits for you between rounds", style = T.small, color = c.muted)
                             }
                             Switch(cycle, { cycle = it; saveDraft() }, colors = switchColors())
                         }
@@ -337,29 +344,244 @@ private fun SleepCard(d: Data, perms: PermState, fix: Fixes) {
     }
 }
 
+/** Decode a jot image downsampled to ~maxPx, EXIF rotation applied (camera shots). Blocking. */
+private fun decodeJotBitmap(ctx: Context, name: String, maxPx: Int): android.graphics.Bitmap? {
+    val f = JotImages.file(ctx, name)
+    if (!f.exists()) return null
+    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    android.graphics.BitmapFactory.decodeFile(f.absolutePath, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxPx) sample *= 2
+    val bmp = android.graphics.BitmapFactory.decodeFile(
+        f.absolutePath, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+    val orientation = runCatching {
+        android.media.ExifInterface(f.absolutePath)
+            .getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, android.media.ExifInterface.ORIENTATION_NORMAL)
+    }.getOrDefault(android.media.ExifInterface.ORIENTATION_NORMAL)
+    val matrix = android.graphics.Matrix()
+    when (orientation) {
+        android.media.ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+        android.media.ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+        android.media.ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+        android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+        android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+        else -> return bmp
+    }
+    return runCatching {
+        android.graphics.Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+    }.getOrDefault(bmp)
+}
+
+@Composable
+private fun JotThumb(name: String, size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
+    val ctx = LocalContext.current
+    val bmp by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, name) {
+        value = withContext(Dispatchers.IO) { decodeJotBitmap(ctx, name, 256)?.asImageBitmap() }
+    }
+    Box(
+        Modifier.size(size).clip(RoundedCornerShape(10.dp)).background(H.c.accentSoft).clickable { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        val b = bmp
+        if (b != null) Image(b, contentDescription = "Jot image", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        else Glyph(G.Image, color = H.c.muted, size = 20.dp)
+    }
+}
+
+/**
+ * One copy, both halves: a single ClipData carrying the text item and the image
+ * as a FileProvider content URI, with both MIME types in the clip description.
+ * Rich-paste apps take text + image together; text-only apps read the first
+ * (text) item. The clipboard service grants the pasting app temporary read
+ * access to the URI, so no per-package grant is needed (or possible) here.
+ * No image (or its file is gone) falls back to the plain-text copy.
+ */
+private fun copyJot(ctx: Context, jot: Jot) {
+    val cm = ctx.getSystemService(ClipboardManager::class.java)
+    val name = jot.image
+    val file = name?.let { JotImages.file(ctx, it) }?.takeIf { it.exists() && it.length() > 0 }
+    if (file == null || name == null) {
+        if (jot.text.isBlank()) { Toast.makeText(ctx, "Nothing to copy", Toast.LENGTH_SHORT).show(); return }
+        cm?.setPrimaryClip(ClipData.newPlainText("jot", jot.text))
+        Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
+        return
+    }
+    val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "dev.heykal.hush.files", file)
+    val mime = ctx.contentResolver.getType(uri)?.takeIf { it.startsWith("image/") } ?: JotImages.mimeFor(name)
+    val clip = if (jot.text.isBlank()) {
+        ClipData.newUri(ctx.contentResolver, "jot", uri)
+    } else {
+        // Text item first so plain-text fields paste the words, not the URI;
+        // the description advertises both types so rich targets find the image.
+        ClipData(
+            ClipDescription("jot", arrayOf(ClipDescription.MIMETYPE_TEXT_PLAIN, mime)),
+            ClipData.Item(jot.text),
+        ).apply { addItem(ClipData.Item(uri)) }
+    }
+    cm?.setPrimaryClip(clip)
+    Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
+}
+
+/**
+ * Copy all parked jots as one thing: a single ClipData whose first item is the
+ * combined text (one bullet per jot, in order; image-only jots read "Photo")
+ * followed by every jot image as a FileProvider URI item, with text/plain and
+ * each image MIME type advertised in the clip description. Rich-paste apps
+ * take the text and all images together; text-only apps read the first item.
+ * No images at all falls back to a plain-text clip.
+ */
+private fun copyAllJots(ctx: Context, jots: List<Jot>) {
+    val open = jots.filter { !it.done }
+    if (open.isEmpty()) { Toast.makeText(ctx, "Nothing to copy", Toast.LENGTH_SHORT).show(); return }
+    val cm = ctx.getSystemService(ClipboardManager::class.java)
+    val text = open.joinToString("\n") { "• " + it.text.ifBlank { "Photo" } }
+    val images = open.mapNotNull { jot ->
+        val name = jot.image ?: return@mapNotNull null
+        val file = JotImages.file(ctx, name).takeIf { it.exists() && it.length() > 0 }
+            ?: return@mapNotNull null
+        val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "dev.heykal.hush.files", file)
+        val mime = ctx.contentResolver.getType(uri)?.takeIf { it.startsWith("image/") } ?: JotImages.mimeFor(name)
+        uri to mime
+    }
+    val clip = if (images.isEmpty()) {
+        ClipData.newPlainText("jots", text)
+    } else {
+        val mimes = (listOf(ClipDescription.MIMETYPE_TEXT_PLAIN) + images.map { it.second }).distinct()
+        ClipData(ClipDescription("jots", mimes.toTypedArray()), ClipData.Item(text)).apply {
+            images.forEach { addItem(ClipData.Item(it.first)) }
+        }
+    }
+    cm?.setPrimaryClip(clip)
+    Toast.makeText(ctx, if (open.size == 1) "Copied 1 jot" else "Copied ${open.size} jots", Toast.LENGTH_SHORT).show()
+}
+
+/** Small icon+label action used on jot rows and in the image viewer. */
+@Composable
+private fun JotAction(glyph: G, label: String, onClick: () -> Unit) {
+    val c = H.c
+    Row(
+        Modifier.clip(CircleShape).border(1.dp, c.line, CircleShape).clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Glyph(glyph, color = c.accent, size = 15.dp)
+        Spacer(Modifier.width(5.dp))
+        Text(label, style = T.small, color = c.ink)
+    }
+}
+
+/** Full-screen jot image: tap outside or Close to dismiss; copy/save act on the jot. */
+@Composable
+private fun JotImageViewer(jot: Jot, onDone: () -> Unit) {
+    val c = H.c
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val name = jot.image ?: ""
+    val bmp by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, name) {
+        value = withContext(Dispatchers.IO) { decodeJotBitmap(ctx, name, 1600)?.asImageBitmap() }
+    }
+    Dialog(onDismissRequest = onDone) {
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(c.surface).padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            val b = bmp
+            if (b != null) Image(b, contentDescription = "Jot image", contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).clip(RoundedCornerShape(12.dp)))
+            else Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
+                Glyph(G.Image, color = c.muted, size = 32.dp)
+            }
+            if (jot.text.isNotBlank()) Text(jot.text, style = T.body, color = c.ink)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                JotAction(G.Copy, "Copy") { copyJot(ctx, jot) }
+                JotAction(G.Download, "Save image") {
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) { JotImages.saveToGallery(ctx, name) }
+                        Toast.makeText(ctx, if (ok) "Saved to Pictures/Hush" else "Couldn't save image", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                JotAction(G.Close, "Close", onDone)
+            }
+        }
+    }
+}
+
 @Composable
 private fun JotDialog(onDone: () -> Unit) {
     val c = H.c
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     var text by remember { mutableStateOf("") }
+    var image by remember { mutableStateOf<String?>(null) }
+    var captureName by rememberSaveable { mutableStateOf<String?>(null) }
+    var parked by remember { mutableStateOf(false) }
+
+    fun discard() {   // cancel/dismiss must not orphan the attached file
+        if (!parked) JotImages.delete(ctx, image)
+        onDone()
+    }
+    val gallery = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) scope.launch {
+            val name = withContext(Dispatchers.IO) { JotImages.importUri(ctx, uri) }
+            if (name == null) Toast.makeText(ctx, "Couldn't attach that image", Toast.LENGTH_SHORT).show()
+            else { JotImages.delete(ctx, image); image = name }
+        }
+    }
+    val camera = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.TakePicture(),
+    ) { ok ->
+        val name = captureName; captureName = null
+        if (ok && name != null && JotImages.file(ctx, name).length() > 0) {
+            JotImages.delete(ctx, image); image = name
+        } else JotImages.delete(ctx, name)
+    }
     AlertDialog(
-        onDismissRequest = onDone, containerColor = c.surface, titleContentColor = c.ink, textContentColor = c.muted,
+        onDismissRequest = { discard() }, containerColor = c.surface, titleContentColor = c.ink, textContentColor = c.muted,
         title = { Text("Park it", style = T.title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     text, { text = it.take(200) }, singleLine = true,
                     label = { Text("Distraction") }, placeholder = { Text("Reply to Omar about referral") },
                     shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth(),
                 )
+                val img = image
+                if (img != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        JotThumb(img, 56.dp) { }
+                        Spacer(Modifier.width(10.dp))
+                        Text("Image attached", style = T.small, color = c.muted, modifier = Modifier.weight(1f))
+                        Box(
+                            Modifier.size(32.dp).clip(CircleShape).clickable { JotImages.delete(ctx, img); image = null },
+                            contentAlignment = Alignment.Center,
+                        ) { Glyph(G.Close, color = c.muted, size = 15.dp) }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    JotAction(G.Image, "Gallery") { gallery.launch(arrayOf("image/*")) }
+                    JotAction(G.Camera, "Camera") {
+                        val f = JotImages.newCapture(ctx)
+                        captureName = f.name
+                        val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "dev.heykal.hush.files", f)
+                        runCatching { camera.launch(uri) }.onFailure {
+                            JotImages.delete(ctx, f.name); captureName = null
+                            Toast.makeText(ctx, "No camera app found", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
                 Text("Written down, out of your head. It waits under the timer.", style = T.small, color = c.muted)
             }
         },
         confirmButton = {
-            TextButton(onClick = { Engine.addJot(text); onDone() }, enabled = text.isNotBlank()) {
-                Text("Park it", color = c.accent)
-            }
+            TextButton(
+                onClick = { parked = true; Engine.addJot(ctx, text, image); onDone() },
+                enabled = text.isNotBlank() || image != null,
+            ) { Text("Park it", color = c.accent) }
         },
-        dismissButton = { TextButton(onClick = onDone) { Text("Cancel", color = c.muted) } },
+        dismissButton = { TextButton(onClick = { discard() }) { Text("Cancel", color = c.muted) } },
     )
 }
 
@@ -367,24 +589,89 @@ private fun JotDialog(onDone: () -> Unit) {
 @Composable
 private fun ParkedCard(jots: List<Jot>) {
     val c = H.c
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val open = jots.filter { !it.done }
+    var viewing by remember { mutableStateOf<Jot?>(null) }
+    var attachId by rememberSaveable { mutableStateOf<String?>(null) }
+    var captureName by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val gallery = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        val id = attachId; attachId = null
+        if (uri != null && id != null) scope.launch {
+            val name = withContext(Dispatchers.IO) { JotImages.importUri(ctx, uri) }
+            if (name == null) Toast.makeText(ctx, "Couldn't attach that image", Toast.LENGTH_SHORT).show()
+            else Engine.attachJotImage(ctx, id, name)
+        }
+    }
+    val camera = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.TakePicture(),
+    ) { ok ->
+        val id = attachId; val name = captureName
+        attachId = null; captureName = null
+        if (ok && id != null && name != null && JotImages.file(ctx, name).length() > 0)
+            Engine.attachJotImage(ctx, id, name)
+        else JotImages.delete(ctx, name)
+    }
+    viewing?.let { JotImageViewer(it) { viewing = null } }
     if (open.isEmpty()) return
+
     HCard {
-        Text("PARKED FOR LATER", style = T.label, color = c.clay)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("PARKED FOR LATER", style = T.label, color = c.clay, modifier = Modifier.weight(1f))
+            JotAction(G.Copy, "Copy all") { copyAllJots(ctx, open) }
+        }
         Spacer(Modifier.height(6.dp))
         open.forEach { j ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(28.dp).clip(CircleShape).border(1.5.dp, c.moss, CircleShape)
-                        .clickable { Engine.toggleJot(j.id) },
-                    contentAlignment = Alignment.Center,
-                ) { Glyph(G.Check, color = c.moss, size = 15.dp, weight = 2.4f) }
-                Spacer(Modifier.width(10.dp))
-                Text(j.text, style = T.body, color = c.ink, modifier = Modifier.weight(1f))
-                Box(
-                    Modifier.size(32.dp).clip(CircleShape).clickable { Engine.deleteJot(j.id) },
-                    contentAlignment = Alignment.Center,
-                ) { Glyph(G.Close, color = c.muted, size = 15.dp) }
+            Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(28.dp).clip(CircleShape).border(1.5.dp, c.moss, CircleShape)
+                            .clickable { Engine.toggleJot(j.id) },
+                        contentAlignment = Alignment.Center,
+                    ) { Glyph(G.Check, color = c.moss, size = 15.dp, weight = 2.4f) }
+                    Spacer(Modifier.width(10.dp))
+                    if (j.image != null) {
+                        JotThumb(j.image, 44.dp) { viewing = j }
+                        Spacer(Modifier.width(10.dp))
+                    }
+                    Text(
+                        j.text.ifBlank { "Photo" }, style = T.body, color = c.ink,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(
+                        Modifier.size(32.dp).clip(CircleShape).clickable { Engine.deleteJot(ctx, j.id) },
+                        contentAlignment = Alignment.Center,
+                    ) { Glyph(G.Close, color = c.muted, size = 15.dp) }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    Modifier.padding(start = 38.dp).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (j.text.isNotBlank() || j.image != null) JotAction(G.Copy, "Copy") { copyJot(ctx, j) }
+                    if (j.image != null) JotAction(G.Download, "Save image") {
+                        val name = j.image
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) { JotImages.saveToGallery(ctx, name) }
+                            Toast.makeText(ctx, if (ok) "Saved to Pictures/Hush" else "Couldn't save image", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    JotAction(G.Image, if (j.image == null) "Gallery" else "Replace") {
+                        attachId = j.id; gallery.launch(arrayOf("image/*"))
+                    }
+                    JotAction(G.Camera, "Camera") {
+                        val f = JotImages.newCapture(ctx)
+                        attachId = j.id; captureName = f.name
+                        val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "dev.heykal.hush.files", f)
+                        runCatching { camera.launch(uri) }.onFailure {
+                            JotImages.delete(ctx, f.name); attachId = null; captureName = null
+                            Toast.makeText(ctx, "No camera app found", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
             }
         }
     }
@@ -426,18 +713,18 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
     val now by rememberNow()
     val elapsed = now - a.phaseStart
     val remaining = a.endsAt - now
-    val tag = when (a.phase) { Phase.FOCUS -> "FOCUS"; Phase.OVERTIME -> "OVERTIME"; Phase.BREAK -> "BREAK"; Phase.OPEN -> "BLOCKING" }
+    val tag = when (a.phase) { Phase.FOCUS -> "FOCUS"; Phase.OVERTIME -> "OVERTIME"; Phase.BREAK -> "BREAK"; Phase.BREAK_OVERTIME -> "BREAK OVERTIME"; Phase.OPEN -> "BLOCKING" }
     val clock = when (a.phase) {
         Phase.FOCUS, Phase.BREAK -> Core.clock(remaining)
-        Phase.OVERTIME -> "+" + Core.clock(elapsed)
+        Phase.OVERTIME, Phase.BREAK_OVERTIME -> "+" + Core.clock(elapsed)
         Phase.OPEN -> Core.clock(elapsed)
     }
     val prog = when (a.phase) { Phase.FOCUS, Phase.BREAK -> (elapsed.toFloat() / a.phaseMs).coerceIn(0f, 1f); else -> 1f }
-    val col = when (a.phase) { Phase.FOCUS, Phase.OPEN -> c.accent; Phase.OVERTIME -> c.sun; Phase.BREAK -> c.moss }
+    val col = when (a.phase) { Phase.FOCUS, Phase.OPEN -> c.accent; Phase.OVERTIME -> c.sun; Phase.BREAK, Phase.BREAK_OVERTIME -> c.moss }
 
     HCard {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            if (a.phase == Phase.BREAK) Doodle(Art.Cup, Modifier.fillMaxWidth().height(150.dp))
+            if (a.phase == Phase.BREAK || a.phase == Phase.BREAK_OVERTIME) Doodle(Art.Cup, Modifier.fillMaxWidth().height(150.dp))
             else {
                 Ring(prog, 232.dp, col, c.line)
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -466,19 +753,31 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
             Spacer(Modifier.height(6.dp))
             Text(
                 when {
+                    a.longBreak && a.phase == Phase.OVERTIME ->
+                        if (a.longBreakMin > 0) "Round ${a.round} of ${a.rounds} done · long break next"
+                        else "Round ${a.round} of ${a.rounds} done · finish when ready"
+                    a.longBreak && a.phase == Phase.BREAK_OVERTIME -> "Long break done · finish when ready"
                     a.longBreak -> "Long break · cycle complete"
+                    a.nextRound && a.phase == Phase.OVERTIME ->
+                        if (a.breakMin > 0) "Round ${a.round} of ${a.rounds} done · break next"
+                        else "Round ${a.round} of ${a.rounds} done · round ${a.round + 1} next"
+                    a.nextRound && a.phase == Phase.BREAK_OVERTIME -> "Break done · round ${a.round + 1} next"
                     a.nextRound -> "Round ${a.round} of ${a.rounds} done · round ${a.round + 1} next"
                     else -> "Round ${a.round} of ${a.rounds}"
                 },
                 style = T.small, color = c.muted, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
             )
         }
-        if (a.phase == Phase.BREAK) {
+        if (a.phase == Phase.BREAK || a.phase == Phase.BREAK_OVERTIME) {
             Text(clock, style = T.num, color = c.ink, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
             Text(
                 when {
-                    a.longBreak -> "Cycle done. Apps are open; the session ends when this does."
-                    a.nextRound -> "Apps are open. Round ${a.round + 1} starts when this ends and apps lock again."
+                    a.phase == Phase.BREAK_OVERTIME && a.nextRound ->
+                        "Break overtime. Apps are open until you start round ${a.round + 1}."
+                    a.phase == Phase.BREAK_OVERTIME ->
+                        "Break overtime. Apps are open; finish when you're ready."
+                    a.longBreak -> "Cycle done. Apps are open; break overtime follows, finish when ready."
+                    a.nextRound -> "Apps are open. Break overtime follows; round ${a.round + 1} starts when you tap it."
                     a.earlyBreak -> "Apps are open. A fresh ${a.focusMin} min focus block starts when this ends."
                     else -> "Apps are open. Stretch, drink water."
                 },
@@ -509,14 +808,36 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
             Phase.OVERTIME -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 HButton("Jot a distraction", { jotOpen = true }, Modifier.fillMaxWidth(), Kind.Ghost)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (a.breakMin > 0) HButton("${a.breakMin} min break", { Engine.toBreak(ctx) }, Modifier.weight(1f), Kind.Soft)
-                    HButton("Finish", { Engine.finish(ctx) }, Modifier.weight(1f))
+                    when {
+                        a.cycle && a.round < a.rounds && a.breakMin <= 0 ->
+                            HButton("Start round ${a.round + 1}", { Engine.startNextRound(ctx) }, Modifier.weight(1f))
+                        a.cycle && a.round >= a.rounds && a.longBreakMin > 0 ->
+                            HButton("Start long break · ${a.longBreakMin} min", { Engine.toBreak(ctx) }, Modifier.weight(1f))
+                        a.cycle && a.round >= a.rounds -> {}
+                        a.cycle ->
+                            HButton("Start break · ${a.breakMin} min", { Engine.toBreak(ctx) }, Modifier.weight(1f))
+                        a.breakMin > 0 ->
+                            HButton("${a.breakMin} min break", { Engine.toBreak(ctx) }, Modifier.weight(1f), Kind.Soft)
+                    }
+                    HButton("Finish", { Engine.finish(ctx) }, Modifier.weight(1f),
+                        if (a.cycle && !(a.round >= a.rounds && a.longBreakMin <= 0)) Kind.Ghost else Kind.Primary)
                 }
             }
-            Phase.BREAK -> if (a.earlyBreak) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                HButton(if (a.nextRound) "Start round ${a.round + 1} now" else "Start focus now", { Engine.skipBreak(ctx) }, Modifier.weight(1f))
+            Phase.BREAK -> when {
+                a.cycle && a.nextRound -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HButton("Start round ${a.round + 1} now", { Engine.startNextRound(ctx) }, Modifier.weight(1f))
+                    HButton("Finish", { Engine.finish(ctx) }, Modifier.weight(1f), Kind.Ghost)
+                }
+                a.earlyBreak -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HButton("Start focus now", { Engine.skipBreak(ctx) }, Modifier.weight(1f))
+                    HButton("Finish", { Engine.finish(ctx) }, Modifier.weight(1f), Kind.Ghost)
+                }
+                else -> HButton(if (a.longBreak) "Finish" else "Skip break", { Engine.finish(ctx) }, Modifier.fillMaxWidth(), Kind.Ghost)
+            }
+            Phase.BREAK_OVERTIME -> if (a.nextRound) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                HButton("Start round ${a.round + 1}", { Engine.startNextRound(ctx) }, Modifier.weight(1f))
                 HButton("Finish", { Engine.finish(ctx) }, Modifier.weight(1f), Kind.Ghost)
-            } else HButton(if (a.longBreak) "End session" else "Skip break", { Engine.finish(ctx) }, Modifier.fillMaxWidth(), Kind.Ghost)
+            } else HButton("Finish", { Engine.finish(ctx) }, Modifier.fillMaxWidth())
         }
     }
 }
@@ -892,7 +1213,7 @@ private fun TaskEditor(task: Task?, defFocus: Int, defBreak: Int, onSave: (Task)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Pomodoro cycles", style = T.body, color = c.ink)
-                        Text("Rounds auto-switch; long break at the end", style = T.small, color = c.muted)
+                        Text("Overtime waits for you between rounds", style = T.small, color = c.muted)
                     }
                     Switch(cycle, { cycle = it }, colors = switchColors())
                 }
@@ -903,7 +1224,7 @@ private fun TaskEditor(task: Task?, defFocus: Int, defBreak: Int, onSave: (Task)
                 }
                 Text("Tap a number to type exact minutes, like 33 focus and 7 break.", style = T.small, color = c.muted)
                 Text(
-                    if (cycle) "Each round blocks, breaks unlock, and the long break ends the cycle."
+                    if (cycle) "Each round blocks into overtime until you start the break; breaks run into overtime until you start the next round."
                     else "When focus ends, blocking carries on as overtime until you take your break or finish.",
                     style = T.small, color = c.muted,
                 )

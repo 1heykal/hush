@@ -66,13 +66,23 @@ object Notifier {
         val roundTag = if (a.cycle) " · Round ${a.round} of ${a.rounds}" else ""
         val (head, sub) = when (a.phase) {
             Phase.FOCUS -> "Focusing$roundTag" to a.title
-            Phase.OVERTIME -> "Overtime" to "${a.title} - still blocking"
+            Phase.OVERTIME -> if (a.cycle)
+                "Round ${a.round} done — overtime" to "${a.title} - still blocking until you " + when {
+                    a.round < a.rounds && a.breakMin <= 0 -> "start round ${a.round + 1}"
+                    a.round >= a.rounds && a.longBreakMin <= 0 -> "finish"
+                    a.round >= a.rounds -> "start the long break"
+                    else -> "start the break"
+                }
+            else "Overtime" to "${a.title} - still blocking"
             Phase.BREAK -> (if (a.longBreak) "Long break" else "Break") + roundTag to when {
-                a.longBreak -> "Cycle done. Apps are open; the session ends when the timer does."
-                a.nextRound -> "Apps are open. Round ${a.round + 1} of ${a.rounds} starts when the timer ends."
+                a.longBreak -> "Apps are open. Break overtime follows; finish when you're ready."
+                a.nextRound -> "Apps are open. Round ${a.round + 1} of ${a.rounds} starts when you tap Start round."
                 a.earlyBreak -> "Apps are open. A fresh ${a.focusMin} min focus block starts when the timer ends."
                 else -> "Apps are open. Back to it when the timer ends."
             }
+            Phase.BREAK_OVERTIME -> (if (a.longBreak) "Long break overtime" else "Break overtime") + roundTag to
+                if (a.nextRound) "Apps are open until you start round ${a.round + 1} of ${a.rounds}."
+                else "Apps are open. Finish when you're ready."
             Phase.OPEN -> "Blocking" to "${a.title} - until you resume"
         }
         val b = NotificationCompat.Builder(ctx, SESSION)
@@ -91,13 +101,33 @@ object Notifier {
         when (a.phase) {
             Phase.FOCUS -> act(Widgets.ACT_EARLY_BREAK, "Break now")
             Phase.OVERTIME -> {
-                if (a.breakMin > 0) act(Widgets.ACT_BREAK, "${a.breakMin} min break")
+                when {
+                    a.cycle && a.round < a.rounds && a.breakMin <= 0 ->
+                        act(Widgets.ACT_NEXT_ROUND, "Start round ${a.round + 1}")
+                    a.cycle && a.round >= a.rounds && a.longBreakMin > 0 ->
+                        act(Widgets.ACT_BREAK, "Start long break")
+                    a.cycle && a.round >= a.rounds -> {}
+                    a.cycle -> act(Widgets.ACT_BREAK, "Start break")
+                    a.breakMin > 0 -> act(Widgets.ACT_BREAK, "${a.breakMin} min break")
+                }
                 act(Widgets.ACT_FINISH, "Finish")
             }
-            Phase.BREAK -> if (a.earlyBreak) {
-                act(Widgets.ACT_SKIP_BREAK, "Start focus now")
+            Phase.BREAK -> when {
+                a.cycle && a.nextRound -> {
+                    act(Widgets.ACT_NEXT_ROUND, "Start round ${a.round + 1}")
+                    act(Widgets.ACT_FINISH, "Finish")
+                }
+                a.earlyBreak -> {
+                    act(Widgets.ACT_SKIP_BREAK, "Start focus now")
+                    act(Widgets.ACT_FINISH, "Finish")
+                }
+                a.longBreak -> act(Widgets.ACT_FINISH, "Finish")
+                else -> act(Widgets.ACT_FINISH, "Skip break")
+            }
+            Phase.BREAK_OVERTIME -> {
+                if (a.nextRound) act(Widgets.ACT_NEXT_ROUND, "Start round ${a.round + 1}")
                 act(Widgets.ACT_FINISH, "Finish")
-            } else act(Widgets.ACT_FINISH, "Skip break")
+            }
             Phase.OPEN -> {}
         }
         return b.build()
@@ -202,10 +232,16 @@ object Engine {
         Core.earlyBreak(a, now(), Store.data.value.prefs.defaultBreak)?.let { begin(ctx, it) }
     }
 
-    /** End an early break now and start the next block; a final break just ends the session. */
+    /** Start the next cycle round by hand from overtime or a round break. */
+    fun startNextRound(ctx: Context) {
+        val a = active ?: return
+        Core.startNextRound(a, now())?.let { begin(ctx, it) }
+    }
+
+    /** End an early break now and start the fresh block; a final break just ends the session. */
     fun skipBreak(ctx: Context) {
         val a = active ?: return
-        val next = Core.skipBreak(a, now())
+        val next = Core.skipBreak(a, now()) ?: Core.startNextRound(a, now())
         if (next != null) begin(ctx, next) else finish(ctx)
     }
 
@@ -268,17 +304,35 @@ object Engine {
 
     // ---- parked distractions --------------------------------------------------
 
-    fun addJot(text: String) {
+    fun addJot(ctx: Context, text: String, image: String? = null) {
         val t = text.trim()
-        if (t.isEmpty()) return
-        Store.update { it.copy(jots = (it.jots + Jot(java.util.UUID.randomUUID().toString(), t, now())).takeLast(200)) }
+        if (t.isEmpty() && image == null) return
+        var evicted: List<Jot> = emptyList()
+        Store.update { d ->
+            val all = d.jots + Jot(java.util.UUID.randomUUID().toString(), t, now(), image = image)
+            evicted = all.dropLast(200)
+            d.copy(jots = all.takeLast(200))
+        }
+        evicted.forEach { JotImages.delete(ctx, it.image) }   // cap must not orphan image files
+    }
+
+    /** Attach (or replace) a jot's image; the replaced file is deleted. */
+    fun attachJotImage(ctx: Context, id: String, image: String) {
+        var replaced: String? = null
+        Store.update { d -> d.copy(jots = d.jots.map {
+            if (it.id == id) { replaced = it.image; it.copy(image = image) } else it
+        }) }
+        if (replaced != image) JotImages.delete(ctx, replaced)
     }
 
     fun toggleJot(id: String) =
         Store.update { d -> d.copy(jots = d.jots.map { if (it.id == id) it.copy(done = !it.done) else it }) }
 
-    fun deleteJot(id: String) =
+    fun deleteJot(ctx: Context, id: String) {
+        val gone = Store.data.value.jots.firstOrNull { it.id == id }
         Store.update { d -> d.copy(jots = d.jots.filterNot { it.id == id }) }
+        JotImages.delete(ctx, gone?.image)
+    }
 
     // ---- sleep ------------------------------------------------------------------
 
@@ -347,8 +401,8 @@ object Engine {
                 }
                 Notifier.alert(ctx, Store.data.value.prefs.breakTone, "Break ends in 1 minute",
                     when {
-                        a.longBreak -> "The session ends when the timer does."
-                        a.cycle && a.nextRound -> "Round ${a.round + 1} of ${a.rounds} starts soon. Apps will close."
+                        a.longBreak -> "Break overtime follows; finish when you're ready."
+                        a.cycle && a.nextRound -> "Round ${a.round + 1} of ${a.rounds} is next. Apps stay open until you start it."
                         a.earlyBreak -> "A fresh ${a.focusMin} min focus block starts soon. Apps will close."
                         else -> "The session ends when the timer does."
                     })
@@ -367,19 +421,25 @@ object Engine {
         val next = adv.active
         when (adv.note) {
             Note.FOCUS_DONE -> Notifier.alert(ctx, p.focusTone,
-                if (a.cycle) "Round ${a.round} of ${a.rounds} done" else "Focus complete",
+                if (a.cycle) "Round done — overtime" else "Focus complete",
                 when {
-                    next == null -> "Cycle complete. Nice work."
-                    a.cycle && next.phase == Phase.BREAK && next.longBreak -> "Long break: ${a.longBreakMin} min, apps open."
-                    a.cycle && next.phase == Phase.BREAK -> "Break: ${a.breakMin} min, apps open. Round ${a.round + 1} after."
-                    a.cycle -> "Round ${next.round} of ${a.rounds} started. Apps blocked again."
+                    a.cycle && a.round < a.rounds && a.breakMin > 0 ->
+                        "Round ${a.round} of ${a.rounds} done. Still blocking — start your ${a.breakMin} min break when ready."
+                    a.cycle && a.round < a.rounds ->
+                        "Round ${a.round} of ${a.rounds} done. Still blocking — start round ${a.round + 1} when ready."
+                    a.cycle && a.longBreakMin > 0 ->
+                        "Last round done. Still blocking — start your ${a.longBreakMin} min long break when ready."
+                    a.cycle -> "Last round done. Overtime is running — finish when you're ready."
                     a.breakMin > 0 -> "Overtime is running. Take your ${a.breakMin} min break or finish."
                     else -> "Overtime is running. Finish when you're ready."
                 })
-            Note.BREAK_DONE -> Notifier.alert(ctx, p.breakTone, "Break's over",
+            Note.BREAK_DONE -> Notifier.alert(ctx, p.breakTone,
+                if (next?.phase == Phase.BREAK_OVERTIME) "Break's over — overtime" else "Break's over",
                 when {
                     next == null -> "Ready for another round?"
-                    a.cycle && a.nextRound -> "Round ${next.round} of ${a.rounds} started. Apps blocked again."
+                    next.phase == Phase.BREAK_OVERTIME && a.nextRound ->
+                        "Apps stay open. Start round ${a.round + 1} of ${a.rounds} when you're ready."
+                    next.phase == Phase.BREAK_OVERTIME -> "Apps stay open. Finish when you're ready."
                     a.earlyBreak -> "New ${a.focusMin} min focus block started. Apps blocked again."
                     else -> "Ready for another round?"
                 })

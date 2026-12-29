@@ -276,8 +276,10 @@ internal fun BlockCard(pkg: String, nonce: Int, onClose: () -> Unit, onOpenHush:
     val line = when {
         a == null -> "Nothing is running right now."
         a.phase == Phase.OPEN -> "Blocking until you resume."
+        a.phase == Phase.OVERTIME && a.cycle ->
+            "Round ${a.round} done — overtime: +${Core.clock(now - a.phaseStart)}. Start the break in Hush when ready."
         a.phase == Phase.OVERTIME -> "Overtime: +${Core.clock(now - a.phaseStart)}. Finish or take a break in Hush."
-        a.phase == Phase.BREAK -> "It's break time."
+        a.phase == Phase.BREAK || a.phase == Phase.BREAK_OVERTIME -> "It's break time."
         else -> "${Core.clock(a.endsAt - now)} left on ${a.title}."
     }
 
