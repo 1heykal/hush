@@ -37,8 +37,10 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.animation.core.Animatable
@@ -249,10 +251,21 @@ fun HButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, ki
                 .border(c.borderW, if (c.wild || c.sharp) c.ink else bd, c.pillShape).clickable(enabled = enabled, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
+            // Long labels in a half-width row (e.g. "Start long break · 15 min"
+            // beside Finish) shrink to fit on one centred line instead of
+            // wrapping and spilling past the pill edge; ellipsis is the floor.
+            val base = c.buttonStyle.fontSize
+            var size by remember(text, base) { mutableStateOf(base) }
             Text(
                 c.cased(text),
-                style = c.buttonStyle,
+                style = c.buttonStyle.copy(fontSize = size),
                 color = if (enabled) fg else c.muted,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 16.dp),
+                onTextLayout = { if (it.hasVisualOverflow && size > 12.sp) size = (size.value - 1f).sp },
             )
         }
     }
@@ -278,7 +291,7 @@ fun HoldButton(text: String, onDone: () -> Unit, modifier: Modifier = Modifier, 
         contentAlignment = Alignment.CenterStart,
     ) {
         Box(Modifier.fillMaxHeight().fillMaxWidth(p.value).background(c.claySoft))
-        Text(c.cased(if (p.value > 0f) "Keep holding..." else text), style = c.buttonStyle, color = c.clay, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
+        Text(c.cased(if (p.value > 0f) "Keep holding..." else text), style = c.buttonStyle, color = c.clay, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), textAlign = TextAlign.Center, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -310,6 +323,7 @@ fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
         Text(
             c.cased(text), style = if (c.wild) T.small.copy(fontWeight = FontWeight.Bold) else c.labelStyle.copy(fontSize = T.small.fontSize),
             color = if (selected) (if (c.chipFill) c.onAccent else c.accent) else c.ink,
+            maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -323,7 +337,7 @@ fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
                 Modifier.weight(1f).clip(c.pillShape).background(if (i == selected) c.accent else Color.Transparent)
                     .clickable { onSelect(i) }.padding(vertical = 10.dp),
                 contentAlignment = Alignment.Center,
-            ) { Text(c.cased(o), style = c.labelStyle.copy(fontSize = T.small.fontSize), color = if (i == selected) c.onAccent else c.ink) }
+            ) { Text(c.cased(o), style = c.labelStyle.copy(fontSize = T.small.fontSize), color = if (i == selected) c.onAccent else c.ink, textAlign = TextAlign.Center, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 6.dp)) }
         }
     }
 }

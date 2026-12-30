@@ -41,6 +41,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -762,7 +763,18 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(tag, style = T.label, color = c.muted)
                     Text(clock, style = T.num, color = c.ink)
-                    Text(a.title, style = T.body, color = c.muted, maxLines = 1)
+                    // Keep the name inside the ring: at title height the chord is
+                    // ~190dp wide, so cap at 168dp, wrap to two centred lines and
+                    // step down a size for long names instead of crossing the ring.
+                    Text(
+                        a.title,
+                        style = if (a.title.length > 24) T.small else T.body,
+                        color = c.muted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.width(168.dp),
+                    )
                 }
             }
         }
@@ -861,14 +873,14 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     when {
                         a.cycle && a.round < a.rounds && a.breakMin <= 0 ->
-                            HButton("Start round ${a.round + 1}", { Engine.startNextRound(ctx) }, Modifier.weight(1f))
+                            HButton("Start round ${a.round + 1}", { Engine.startNextRound(ctx) }, Modifier.weight(1.4f))
                         a.cycle && a.round >= a.rounds && a.longBreakMin > 0 ->
-                            HButton("Start long break · ${a.longBreakMin} min", { Engine.toBreak(ctx) }, Modifier.weight(1f))
+                            HButton("Start long break · ${a.longBreakMin} min", { Engine.toBreak(ctx) }, Modifier.weight(1.4f))
                         a.cycle && a.round >= a.rounds -> {}
                         a.cycle ->
-                            HButton("Start break · ${a.breakMin} min", { Engine.toBreak(ctx) }, Modifier.weight(1f))
+                            HButton("Start break · ${a.breakMin} min", { Engine.toBreak(ctx) }, Modifier.weight(1.4f))
                         a.breakMin > 0 ->
-                            HButton("${a.breakMin} min break", { Engine.toBreak(ctx) }, Modifier.weight(1f), Kind.Soft)
+                            HButton("${a.breakMin} min break", { Engine.toBreak(ctx) }, Modifier.weight(1.4f), Kind.Soft)
                     }
                     HButton("Finish", { Engine.finish(ctx) }, Modifier.weight(1f),
                         if (a.cycle && !(a.round >= a.rounds && a.longBreakMin <= 0)) Kind.Ghost else Kind.Primary)
@@ -879,11 +891,11 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
                 HButton("Jot something down", { jotOpen = true }, Modifier.fillMaxWidth(), Kind.Ghost)
                 when {
                     a.cycle && a.nextRound -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        HButton("Start round ${a.round + 1} now", { Engine.startNextRound(ctx) }, Modifier.weight(1f))
+                        HButton("Start round ${a.round + 1} now", { Engine.startNextRound(ctx) }, Modifier.weight(1.4f))
                         HButton("Finish", { Engine.finish(ctx) }, Modifier.weight(1f), Kind.Ghost)
                     }
                     a.earlyBreak -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        HButton("Start focus now", { Engine.skipBreak(ctx) }, Modifier.weight(1f))
+                        HButton("Start focus now", { Engine.skipBreak(ctx) }, Modifier.weight(1.4f))
                         HButton("Finish", { Engine.finish(ctx) }, Modifier.weight(1f), Kind.Ghost)
                     }
                     else -> HButton(if (a.longBreak) "Finish" else "Skip break", { Engine.finish(ctx) }, Modifier.fillMaxWidth(), Kind.Ghost)
