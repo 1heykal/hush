@@ -130,6 +130,7 @@ fun TodayScreen(perms: PermState, fix: Fixes, goTab: (Int) -> Unit, openSettings
     var cycle by rememberSaveable { mutableStateOf(d.prefs.draftCycle) }
     var rounds by rememberSaveable { mutableIntStateOf(d.prefs.draftRounds.coerceIn(2, 8)) }
     var longBreak by rememberSaveable { mutableIntStateOf(d.prefs.draftLongBreak) }
+    var customize by rememberSaveable { mutableStateOf(false) }
     fun saveDraft() = Store.update {
         it.copy(prefs = it.prefs.copy(
             draftOpen = open, draftMinutes = minutes, draftBreak = breakMinutes, draftTaskId = sel,
@@ -191,6 +192,19 @@ fun TodayScreen(perms: PermState, fix: Fixes, goTab: (Int) -> Unit, openSettings
                     }
                     Spacer(Modifier.height(14.dp))
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            when {
+                                open -> "Until I resume \u00b7 no timer"
+                                cycle -> "$minutes min \u00b7 ${if (breakMinutes > 0) "$breakMinutes min break" else "no break"} \u00b7 $rounds rounds"
+                                else -> "$minutes min focus \u00b7 ${if (breakMinutes > 0) "$breakMinutes min break" else "no break"}"
+                            },
+                            style = T.body, color = c.muted, modifier = Modifier.weight(1f),
+                        )
+                        Chip(if (customize) "Done" else "Customize", customize, compact = true) { customize = !customize }
+                    }
+                    if (customize) {
+                    Spacer(Modifier.height(14.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(if (open) "No timer" else "Focus for", style = T.body, color = c.muted, modifier = Modifier.weight(1f))
                         if (!open) Stepper(minutes, "min", { minutes = it; saveDraft() }, 1, 480)
                     }
@@ -237,6 +251,7 @@ fun TodayScreen(perms: PermState, fix: Fixes, goTab: (Int) -> Unit, openSettings
                             Text("Block with no end time", style = T.small, color = c.muted)
                         }
                         Switch(open, { open = it; saveDraft() }, colors = switchColors())
+                    }
                     }
                     Spacer(Modifier.height(16.dp))
                     val label = when {
