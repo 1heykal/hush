@@ -1912,13 +1912,52 @@ private fun HeatmapCard(d: Data) {
     }
 }
 
+/** Saved filter buckets. Kinds in the wild: BOOK, PODCAST, WATCH (stuff) — WATCH mixes
+ *  videos and articles, so it splits by URL host; anything unrecognised is Other. */
+private enum class SavedBucket(val label: String) {
+    All("All"), Books("Books"), Podcasts("Podcasts"), Blogs("Blog posts"), Videos("Videos"), Other("Other")
+}
+
+private fun savedBucket(item: SavedItem): SavedBucket {
+    val host = runCatching { java.net.URI(item.url).host?.lowercase() ?: "" }.getOrDefault("")
+    val videoHost = listOf("youtube.com", "youtu.be", "vimeo.com", "twitch.tv", "dailymotion.com")
+        .any { host == it || host.endsWith(".$it") }
+    return when (item.kind.trim().uppercase()) {
+        "BOOK", "BOOKS" -> SavedBucket.Books
+        "PODCAST", "PODCASTS", "AUDIO" -> SavedBucket.Podcasts
+        "VIDEO", "VIDEOS", "FILM" -> SavedBucket.Videos
+        "BLOG", "BLOGS", "ARTICLE", "POST", "READ", "ESSAY" -> SavedBucket.Blogs
+        "WATCH", "STUFF" -> if (videoHost) SavedBucket.Videos else SavedBucket.Blogs
+        else -> if (videoHost) SavedBucket.Videos else SavedBucket.Other
+    }
+}
+
 @Composable
 fun SavedScreen(onBack: () -> Unit) {
     val c = H.c
-    val ctx = LocalContext.current
     val d by Store.data.collectAsState()
+    var filter by rememberSaveable { mutableStateOf(SavedBucket.All.name) }
+    val counts = remember(d.saved) {
+        val m = d.saved.groupingBy { savedBucket(it) }.eachCount()
+        SavedBucket.entries.associateWith { if (it == SavedBucket.All) d.saved.size else (m[it] ?: 0) }
+    }
+    // Other only appears when something actually lands there.
+    val buckets = SavedBucket.entries.filter { it != SavedBucket.Other || (counts[it] ?: 0) > 0 }
+    val selected = SavedBucket.entries.firstOrNull { it.name == filter } ?: SavedBucket.All
+    val shown = if (selected == SavedBucket.All) d.saved else d.saved.filter { savedBucket(it) == selected }
     Column(Modifier.fillMaxSize()) {
         Header("Saved", "Your read-later list. Yours forever.", back = onBack)
+        if (d.saved.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                buckets.forEach { b ->
+                    Chip("${b.label} · ${counts[b] ?: 0}", selected == b) { filter = b.name }
+                }
+            }
+        }
         if (d.saved.isEmpty()) {
             Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Glyph(G.Bookmark, color = c.muted, size = 40.dp)
@@ -1926,9 +1965,16 @@ fun SavedScreen(onBack: () -> Unit) {
                 Text("Nothing saved yet", style = T.title, color = c.ink)
                 Text("Tap the bookmark on any pick and it lives here.", style = T.body, color = c.muted, textAlign = TextAlign.Center)
             }
+        } else if (shown.isEmpty()) {
+            Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Glyph(G.Bookmark, color = c.muted, size = 40.dp)
+                Spacer(Modifier.height(12.dp))
+                Text("No ${selected.label.lowercase()} saved", style = T.title, color = c.ink)
+                Text("Bookmark one from Today's picks and it shows up here.", style = T.body, color = c.muted, textAlign = TextAlign.Center)
+            }
         }
         LazyColumn(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(d.saved, key = { it.url }) { r ->
+            items(shown, key = { it.url }) { r ->
                 PickCard(r.kind, r.title, r.why, r.url, isSaved = true) {
                     Store.update { s -> s.copy(saved = s.saved.filterNot { it.url == r.url }) }
                 }
