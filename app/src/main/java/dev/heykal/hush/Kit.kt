@@ -323,17 +323,20 @@ fun HCard(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, tint: Co
 }
 
 @Composable
-fun Chip(text: String, selected: Boolean, onClick: () -> Unit) {
+fun Chip(text: String, selected: Boolean, compact: Boolean = false, onClick: () -> Unit) {
     val c = H.c
     Box(
         Modifier.clip(c.pillShape)
             .background(if (selected) (if (c.chipFill) c.accent else c.accentSoft) else Color.Transparent)
             .border(c.borderW, if (c.wild || c.sharp) c.ink else if (selected) c.accent else c.line, c.pillShape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = if (compact) 11.dp else 14.dp, vertical = if (compact) 5.dp else 8.dp),
     ) {
         Text(
-            c.cased(text), style = if (c.wild) T.small.copy(fontWeight = FontWeight.Bold) else c.labelStyle.copy(fontSize = T.small.fontSize),
+            c.cased(text),
+            style = (if (c.wild) T.small.copy(fontWeight = FontWeight.Bold)
+                else c.labelStyle.copy(fontSize = T.small.fontSize))
+                .copy(fontSize = if (compact) 12.sp else T.small.fontSize),
             color = if (selected) (if (c.chipFill) c.onAccent else c.accent) else c.ink,
             maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
         )

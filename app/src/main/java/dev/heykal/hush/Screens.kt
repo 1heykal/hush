@@ -82,7 +82,7 @@ private fun PermRow(title: String, sub: String, ok: Boolean, action: String, onF
             Text(title, style = T.body, color = c.ink)
             Text(sub, style = T.small, color = c.muted)
         }
-        if (!ok || action == "Open") Chip(action, false, onFix)
+        if (!ok || action == "Open") Chip(action, false, onClick = onFix)
     }
 }
 
@@ -1448,7 +1448,7 @@ fun AppsScreen(perms: PermState, fix: Fixes) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Allow usage access to see today's minutes per app and sort by most used.", style = T.small, color = c.muted, modifier = Modifier.weight(1f))
                     Spacer(Modifier.width(10.dp))
-                    Chip("Allow", false, fix.usage)
+                    Chip("Allow", false, onClick = fix.usage)
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2016,9 +2016,12 @@ fun SavedScreen(onBack: () -> Unit) {
         val total = if (isHistory) d.pickHistory.size else markShown.size
         SavedBucket.entries.associateWith { if (it == SavedBucket.All) total else (m[it] ?: 0) }
     }
-    // Other only appears when something actually lands there.
-    val buckets = SavedBucket.entries.filter { it != SavedBucket.Other || (counts[it] ?: 0) > 0 }
     val selected = SavedBucket.entries.firstOrNull { it.name == filter } ?: SavedBucket.All
+    // All always; a kind chip only when it has items in this list (or is the
+    // active filter, so it can be tapped back off). Zero-count chips are noise.
+    val buckets = SavedBucket.entries.filter {
+        it == SavedBucket.All || (counts[it] ?: 0) > 0 || it == selected
+    }
     val shown = if (selected == SavedBucket.All) markShown else markShown.filter { savedBucket(it) == selected }
     val shownHistory = if (selected == SavedBucket.All) d.pickHistory
         else d.pickHistory.filter { savedBucket(it.kind, it.url) == selected }
@@ -2048,22 +2051,31 @@ fun SavedScreen(onBack: () -> Unit) {
                     selected = tabs.indexOf(list).coerceAtLeast(0),
                 ) { i -> list = tabs[i] }
             }
-            if (isDone) Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Chip("All \u00b7 ${markCounts[SavedMark.NONE] ?: 0}", markFilter == SavedMark.NONE) { markFilter = SavedMark.NONE }
-                Chip("Liked \u00b7 ${markCounts[SavedMark.LIKED] ?: 0}", markFilter == SavedMark.LIKED) { markFilter = SavedMark.LIKED }
-                Chip("Loved \u00b7 ${markCounts[SavedMark.LOVED] ?: 0}", markFilter == SavedMark.LOVED) { markFilter = SavedMark.LOVED }
-            }
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                buckets.forEach { b ->
-                    Chip("${b.label} \u00b7 ${counts[b] ?: 0}", selected == b) { filter = b.name }
+            // No filters over an empty list — the empty state says it all.
+            if (!listEmpty) {
+                // Mark row is secondary (compact) and only earns its space once
+                // something is actually liked/loved, or a mark filter is active.
+                val likedCount = markCounts[SavedMark.LIKED] ?: 0
+                val lovedCount = markCounts[SavedMark.LOVED] ?: 0
+                if (isDone && (likedCount + lovedCount > 0 || markFilter != SavedMark.NONE)) Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Chip("All marks \u00b7 ${markCounts[SavedMark.NONE] ?: 0}", markFilter == SavedMark.NONE, compact = true) { markFilter = SavedMark.NONE }
+                    if (likedCount > 0 || markFilter == SavedMark.LIKED)
+                        Chip("Liked \u00b7 $likedCount", markFilter == SavedMark.LIKED, compact = true) { markFilter = SavedMark.LIKED }
+                    if (lovedCount > 0 || markFilter == SavedMark.LOVED)
+                        Chip("Loved \u00b7 $lovedCount", markFilter == SavedMark.LOVED, compact = true) { markFilter = SavedMark.LOVED }
+                }
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    buckets.forEach { b ->
+                        Chip("${b.label} \u00b7 ${counts[b] ?: 0}", selected == b) { filter = b.name }
+                    }
                 }
             }
         }
