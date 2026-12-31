@@ -37,7 +37,7 @@ object Apps {
     private val icons = ConcurrentHashMap<String, Bitmap>()
 
     // The launchable list is cached in memory and on disk, and preloaded at app start,
-    // so the Apps screen paints instantly instead of re-querying PackageManager every visit.
+    // so the Apps tab paints instantly instead of re-querying PackageManager every visit.
     @Volatile private var cache: List<AppInfo>? = null
     private val preloading = AtomicBoolean(false)
 
@@ -94,7 +94,7 @@ object Apps {
     fun launchable(ctx: Context): List<AppInfo> = cache ?: refresh(ctx)
 
     /**
-     * Warm everything the Apps screen needs before the user gets there: disk list now,
+     * Warm everything the Apps tab needs before the user gets there: disk list now,
      * then a background refresh of the list, every icon, and today's usage minutes.
      */
     fun preload(ctx: Context) {
@@ -166,7 +166,7 @@ object Usage {
         return Core.foregroundTimes(events(ctx, start, end), end).filterKeys { it !in ignore }
     }
 
-    // Today's per-app minutes, cached so the Apps screen shows them on first paint and
+    // Today's per-app minutes, cached so the Apps tab shows them on first paint and
     // refreshes behind the scenes instead of opening blank.
     @Volatile private var todayCache: Map<String, Long>? = null
 

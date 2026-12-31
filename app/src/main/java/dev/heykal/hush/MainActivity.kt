@@ -34,7 +34,7 @@ class MainActivity : ComponentActivity() {
     private var permTick by mutableIntStateOf(0)
     fun bump() { permTick++ }
 
-    /** Tab requested by a widget tap (0 Today, 1 Tasks, 2 Read, 3 Insights, 4 Apps sub-screen); -1 = none. */
+    /** Tab requested by a widget tap (0 Today, 1 Tasks, 2 Apps, 3 Insights); -1 = none. */
     var wantTab by mutableIntStateOf(-1); private set
     fun tabHandled() { wantTab = -1 }
 
@@ -111,7 +111,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Apps.preload(this)   // Apps screen data ready before the user opens it
+        Apps.preload(this)   // Apps tab data ready before the user taps over to it
         handleShared(intent)
         if (savedInstanceState == null) wantTab = intent.getIntExtra("tab", -1)
         setContent {
@@ -167,37 +167,27 @@ private fun Root(host: MainActivity, permTick: Int) {
 
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var settings by rememberSaveable { mutableStateOf(false) }
-    // Apps is a sub-screen, not a tab: it sits over whichever screen opened it
-    // (Today, or Settings which stays true underneath), so back returns there.
-    var apps by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(host.wantTab) {
-        when (host.wantTab) {
-            in 0..3 -> { tab = host.wantTab; settings = false; apps = false }
-            4 -> { tab = 0; settings = false; apps = true }   // widget setup: Apps over Today
-        }
+        if (host.wantTab in 0..3) { tab = host.wantTab; settings = false }
         if (host.wantTab >= 0) host.tabHandled()
     }
-    BackHandler(enabled = apps || settings || tab != 0) {
-        when { apps -> apps = false; settings -> settings = false; else -> tab = 0 }
-    }
+    BackHandler(enabled = settings || tab != 0) { if (settings) settings = false else tab = 0 }
 
     Box(Modifier.fillMaxSize().background(c.bg)) {
         StyleBackdrop()
         Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f).statusBarsPadding()) {
-            if (apps) AppsScreen(perms, fix) { apps = false }
-            else if (settings) SettingsScreen(perms, fix, { settings = false },
+            if (settings) SettingsScreen(perms, fix, { settings = false },
                 onExport = { exportLauncher.launch("hush-backup-${LocalDate.now()}.json") },
-                onImport = { importLauncher.launch(arrayOf("*/*")) },
-                openApps = { apps = true })
+                onImport = { importLauncher.launch(arrayOf("*/*")) })
             else when (tab) {
-                0 -> TodayScreen(perms, fix, { tab = it }, { settings = true }, openApps = { apps = true })
+                0 -> TodayScreen(perms, fix, { tab = it }, { settings = true })
                 1 -> TasksScreen { tab = 0 }
-                2 -> ReadScreen()
+                2 -> AppsScreen(perms, fix)
                 else -> InsightsScreen(perms)
             }
         }
-        if (!settings && !apps) BottomBar(tab) { tab = it }
+        if (!settings) BottomBar(tab) { tab = it }
         }
     }
 }
@@ -205,7 +195,7 @@ private fun Root(host: MainActivity, permTick: Int) {
 @Composable
 private fun BottomBar(selected: Int, onSelect: (Int) -> Unit) {
     val c = H.c
-    val items = listOf("Today" to G.Focus, "Tasks" to G.Tasks, "Read" to G.Book, "Insights" to G.Bars)
+    val items = listOf("Today" to G.Focus, "Tasks" to G.Tasks, "Apps" to G.Apps, "Insights" to G.Bars)
     Column(Modifier.fillMaxWidth().background(if (c.style == 3 || c.style == 6 || c.style == 10) c.surface.copy(alpha = 0.92f) else c.surface)) {
         Box(Modifier.fillMaxWidth().height(if (c.wild || c.sharp) 3.dp else 1.dp).background(if (c.wild || c.sharp) c.ink else c.line))
         Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 8.dp)) {

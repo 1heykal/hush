@@ -42,7 +42,6 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -110,11 +109,6 @@ enum class G(val d: String) {
     Star("M12,3.5 l2.6,5.4 5.9,.8 -4.3,4.1 1,5.9 -5.2,-2.8 -5.2,2.8 1,-5.9 -4.3,-4.1 5.9,-.8 z"),
     Heart("M12,20.5 C7,16.5 3.5,13.2 3.5,9.3 A4.6,4.6 0 0,1 12,6.6 A4.6,4.6 0 0,1 20.5,9.3 C20.5,13.2 17,16.5 12,20.5 z"),
     Share("M6.5,12 a2.5,2.5 0 1,0 0.01,0 z M17.5,5.5 a2.5,2.5 0 1,0 0.01,0 z M17.5,18.5 a2.5,2.5 0 1,0 0.01,0 z M8.7,10.8 L15.3,6.7 M8.7,13.2 L15.3,17.3"),
-    Book("M12,6 C10,4.5 7,4 4,4.5 V19 C7,18.5 10,19 12,20.5 C14,19 17,18.5 20,19 V4.5 C17,4 14,4.5 12,6 z M12,6 V20.5"),
-    Refresh("M21.3,5.2 v5.1 h-5.1 M19.2,14.6 a7.7,7.7 0 1,1 -1.8,-8 L21.3,10.3"),
-    More("M12,5 a1,1 0 1,0 0.01,0 z M12,12 a1,1 0 1,0 0.01,0 z M12,19 a1,1 0 1,0 0.01,0 z"),
-    Pause("M8,5 v14 M16,5 v14"),
-    ChevronDown("M5,9 l7,7 7,-7"),
 }
 
 @Composable
@@ -289,20 +283,15 @@ fun HButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, ki
     }
 }
 
-/**
- * Press and hold to confirm: the friction that keeps "end early" a decision, not a reflex.
- * [quiet] shrinks it below the primary action: shorter, transparent, muted until held.
- */
+/** Press and hold to confirm: the friction that keeps "end early" a decision, not a reflex. */
 @Composable
-fun HoldButton(text: String, onDone: () -> Unit, modifier: Modifier = Modifier, holdMs: Int = 1500, quiet: Boolean = false) {
+fun HoldButton(text: String, onDone: () -> Unit, modifier: Modifier = Modifier, holdMs: Int = 1500) {
     val c = H.c
     val scope = rememberCoroutineScope()
     val p = remember { Animatable(0f) }
     val shape = c.pillShape
     Box(
-        modifier.height(if (quiet) 44.dp else 52.dp).clip(shape)
-            .background(if (quiet) Color.Transparent else c.surface)
-            .border(c.borderW, if (quiet && !c.wild && !c.sharp) c.line else c.edge, shape)
+        modifier.height(52.dp).clip(shape).background(c.surface).border(c.borderW, c.edge, shape)
             .pointerInput(Unit) {
                 detectTapGestures(onPress = {
                     val job = scope.launch { p.animateTo(1f, tween(holdMs, easing = LinearEasing)); onDone() }
@@ -314,7 +303,7 @@ fun HoldButton(text: String, onDone: () -> Unit, modifier: Modifier = Modifier, 
         contentAlignment = Alignment.CenterStart,
     ) {
         Box(Modifier.fillMaxHeight().fillMaxWidth(p.value).background(c.claySoft))
-        Text(c.cased(if (p.value > 0f) "Keep holding..." else text), style = if (quiet) T.small else c.buttonStyle, color = if (quiet && p.value == 0f) c.muted else c.clay, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), textAlign = TextAlign.Center, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        Text(c.cased(if (p.value > 0f) "Keep holding..." else text), style = c.buttonStyle, color = c.clay, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), textAlign = TextAlign.Center, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -368,6 +357,14 @@ fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     }
 }
 
+@Composable
+fun IconBtn(g: G, onClick: () -> Unit, tint: Color = H.c.ink) {
+    val c = H.c
+    Box(Modifier.size(44.dp).clip(c.pillShape).background(if (c.wild || c.sharp) c.surface else Color.Transparent).border(c.borderW, c.edge, c.pillShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Glyph(g, color = tint, size = 22.dp)
+    }
+}
+
 /**
  * Icon-only circular action, no visible label: the word lives in a long-press
  * tooltip (Material3 TooltipBox + PlainTooltip) and in the content description,
@@ -381,8 +378,6 @@ fun IconAction(
     g: G, label: String, onClick: () -> Unit,
     active: Boolean = false, filled: Boolean = active, bordered: Boolean = true,
     size: Dp = 40.dp, glyphSize: Dp = 20.dp,
-    tint: Color? = null, bg: Color? = null, borderColor: Color? = null,
-    enabled: Boolean = true, showGlyph: Boolean = true, glyphWeight: Float? = null, borderWidth: Dp? = null,
 ) {
     val c = H.c
     TooltipBox(
@@ -396,11 +391,11 @@ fun IconAction(
     ) {
         Box(
             Modifier.size(size).clip(c.pillShape)
-                .background(bg ?: if (active) c.accentSoft else Color.Transparent)
+                .background(if (active) c.accentSoft else Color.Transparent)
                 .then(
                     if (bordered) Modifier.border(
-                        borderWidth ?: c.borderW,
-                        borderColor ?: if (c.wild || c.sharp) c.ink else if (active) c.accent else c.line,
+                        c.borderW,
+                        if (c.wild || c.sharp) c.ink else if (active) c.accent else c.line,
                         c.pillShape,
                     ) else Modifier
                 )
@@ -408,16 +403,15 @@ fun IconAction(
                     contentDescription = label
                     role = Role.Button
                     selected = active
-                    if (!enabled) disabled()
                 }
-                .clickable(enabled = enabled, onClickLabel = label, onClick = onClick),
+                .clickable(onClickLabel = label, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
-            if (showGlyph) Glyph(
+            Glyph(
                 g,
-                color = if (!enabled) c.muted.copy(alpha = 0.4f) else tint ?: if (active) c.accent else c.muted,
+                color = if (active) c.accent else c.muted,
                 size = glyphSize,
-                weight = glyphWeight ?: if (active) 2.2f else 1.8f,
+                weight = if (active) 2.2f else 1.8f,
                 filled = filled,
             )
         }
@@ -433,7 +427,7 @@ fun Stepper(value: Int, unit: String, onChange: (Int) -> Unit, min: Int, max: In
     val c = H.c
     var typing by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        IconAction(G.Minus, "Decrease", { onChange((value - step).coerceAtLeast(min)) }, size = 44.dp, glyphSize = 22.dp, tint = c.ink, bg = if (c.wild || c.sharp) c.surface else Color.Transparent)
+        IconBtn(G.Minus, { onChange((value - step).coerceAtLeast(min)) })
         Box(
             Modifier.widthIn(min = 84.dp).clip(if (c.wild || c.sharp) RectangleShape else RoundedCornerShape(14.dp))
                 .background(c.accentSoft)
@@ -443,7 +437,7 @@ fun Stepper(value: Int, unit: String, onChange: (Int) -> Unit, min: Int, max: In
         ) {
             Text("$value $unit", style = if (c.style == 7) T.h.copy(fontFamily = FontFamily.Monospace) else T.h, color = c.ink, textAlign = TextAlign.Center, maxLines = 1)
         }
-        IconAction(G.Plus, "Increase", { onChange((value + step).coerceAtMost(max)) }, size = 44.dp, glyphSize = 22.dp, tint = c.ink, bg = if (c.wild || c.sharp) c.surface else Color.Transparent)
+        IconBtn(G.Plus, { onChange((value + step).coerceAtMost(max)) })
     }
     if (typing) {
         var text by remember(value) { mutableStateOf(value.toString()) }
@@ -478,7 +472,7 @@ fun Header(title: String, sub: String? = null, back: (() -> Unit)? = null, trail
     val c = H.c
     Column {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (back != null) { IconAction(G.Back, "Back", back, size = 44.dp, glyphSize = 22.dp, tint = c.ink, bg = if (c.wild || c.sharp) c.surface else Color.Transparent); Spacer(Modifier.width(12.dp)) }
+            if (back != null) { IconBtn(G.Back, back); Spacer(Modifier.width(12.dp)) }
             Column(Modifier.weight(1f)) {
                 Box {
                     if (c.wild) Text(title, style = c.displayStyle,
@@ -514,23 +508,20 @@ fun Ring(progress: Float, size: Dp, color: Color, track: Color, stroke: Dp = 10.
 }
 
 /**
- * The Insights chart: screen time, focused time and sleep together, two modes:
- * grouped bars side by side per column, or three lines over a grid (the chart-emoji look).
+ * One week graph for screen time, focused time and sleep together, two modes:
+ * grouped bars side by side per day, or three lines over a grid (the chart-emoji look).
  * Horizontal gridlines with an hours axis on the right, Digital-Wellbeing style.
  * All three times are labelled on every column: screen in accent, focused in moss,
  * sleep in indigo ("4h36" / "1h42" / "7h05"). A frozen day shows a snowflake and ice
  * instead of a focused value: it was never filled with data and does not count.
- * Columns from [futureFrom] on are still to come in the current period: dimmed
- * in bars mode, and the lines stop before them instead of plunging to zero.
  * Values are milliseconds.
  */
 @Composable
-fun WeekGraph(screenMs: List<Long>, focusMs: List<Long>, sleepMs: List<Long>, labels: List<String>, hi: Int, lines: Boolean, frozen: Set<Int> = emptySet(), height: Dp = 110.dp, futureFrom: Int = Int.MAX_VALUE) {
+fun WeekGraph(screenMs: List<Long>, focusMs: List<Long>, sleepMs: List<Long>, labels: List<String>, hi: Int, lines: Boolean, frozen: Set<Int> = emptySet(), height: Dp = 110.dp) {
     val c = H.c
     val dataMax = (screenMs + focusMs + sleepMs).maxOrNull() ?: 1L
-    // Nice axis: 4 intervals, top just above the tallest value. Steps past 8h
-    // cover month slices, where a column aggregates up to seven days.
-    val stepH = listOf(1, 2, 3, 4, 6, 8, 12, 16, 24).firstOrNull { it * 4 * 3_600_000L >= dataMax } ?: 36
+    // Nice axis: 4 intervals of 1/2/3/4/6 hours, top just above the tallest value.
+    val stepH = listOf(1, 2, 3, 4, 6, 8).firstOrNull { it * 4 * 3_600_000L >= dataMax } ?: 12
     val max = (stepH * 4 * 3_600_000L).toFloat()
     val axisW = 34.dp
     fun compact(ms: Long): String {
@@ -544,12 +535,11 @@ fun WeekGraph(screenMs: List<Long>, focusMs: List<Long>, sleepMs: List<Long>, la
     // Value labels, fixed height so the plot baseline never moves.
     Row(Modifier.fillMaxWidth().padding(end = axisW), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         screenMs.forEachIndexed { i, screen ->
-            val dim = c.muted.copy(alpha = 0.4f)
             Column(Modifier.weight(1f).height(52.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom) {
-                Text(compact(screen), style = T.label, color = if (i >= futureFrom) dim else c.accent, maxLines = 1)
+                Text(compact(screen), style = T.label, color = c.accent, maxLines = 1)
                 if (i in frozen) Glyph(G.Snow, color = c.ice, size = 15.dp)
-                else Text(compact(focusMs.getOrElse(i) { 0L }), style = T.label, color = if (i >= futureFrom) dim else c.moss, maxLines = 1)
-                Text(compact(sleepMs.getOrElse(i) { 0L }), style = T.label, color = if (i >= futureFrom) dim else c.sleep, maxLines = 1)
+                else Text(compact(focusMs.getOrElse(i) { 0L }), style = T.label, color = c.moss, maxLines = 1)
+                Text(compact(sleepMs.getOrElse(i) { 0L }), style = T.label, color = c.sleep, maxLines = 1)
             }
         }
     }
@@ -590,8 +580,7 @@ fun WeekGraph(screenMs: List<Long>, focusMs: List<Long>, sleepMs: List<Long>, la
                     }
                     values.indices.filter { it !in skip }.forEach { drawCircle(color, 4.dp.toPx(), Offset(x(it), y(values[it]))) }
                 }
-                val future = screenMs.indices.filter { it >= futureFrom }.toSet()
-                series(screenMs, c.accent, future)
+                series(screenMs, c.accent, emptySet())
                 // Focused line bridges a frozen day with a dashed ice segment + snowflake marker.
                 frozen.forEach { i ->
                     val prev = (i - 1 downTo 0).firstOrNull { it !in frozen }
@@ -610,8 +599,8 @@ fun WeekGraph(screenMs: List<Long>, focusMs: List<Long>, sleepMs: List<Long>, la
                         }
                     }
                 }
-                series(focusMs, c.moss, frozen + future)
-                series(sleepMs, c.sleep, future)
+                series(focusMs, c.moss, frozen)
+                series(sleepMs, c.sleep, emptySet())
             }
         } else {
             Row(
@@ -627,7 +616,7 @@ fun WeekGraph(screenMs: List<Long>, focusMs: List<Long>, sleepMs: List<Long>, la
                     ) {
                         Box(
                             Modifier.weight(1f).fillMaxHeight((screen / max).coerceIn(0.02f, 1f)).clip(RoundedCornerShape(5.dp))
-                                .background(c.accent.copy(alpha = if (i >= futureFrom) 0.18f else if (i == hi) 1f else 0.55f)),
+                                .background(c.accent.copy(alpha = if (i == hi) 1f else 0.55f)),
                         )
                         if (i in frozen) {
                             Box(
@@ -637,12 +626,12 @@ fun WeekGraph(screenMs: List<Long>, focusMs: List<Long>, sleepMs: List<Long>, la
                         } else {
                             Box(
                                 Modifier.weight(1f).fillMaxHeight((focus / max).coerceIn(0.02f, 1f)).clip(RoundedCornerShape(5.dp))
-                                    .background(c.moss.copy(alpha = if (i >= futureFrom) 0.18f else if (focus == 0L) 0.25f else if (i == hi) 1f else 0.8f)),
+                                    .background(c.moss.copy(alpha = if (focus == 0L) 0.25f else if (i == hi) 1f else 0.8f)),
                             )
                         }
                         Box(
                             Modifier.weight(1f).fillMaxHeight((sleep / max).coerceIn(0.02f, 1f)).clip(RoundedCornerShape(5.dp))
-                                .background(c.sleep.copy(alpha = if (i >= futureFrom) 0.18f else if (sleep == 0L) 0.25f else if (i == hi) 1f else 0.8f)),
+                                .background(c.sleep.copy(alpha = if (sleep == 0L) 0.25f else if (i == hi) 1f else 0.8f)),
                         )
                     }
                 }
@@ -654,43 +643,25 @@ fun WeekGraph(screenMs: List<Long>, focusMs: List<Long>, sleepMs: List<Long>, la
         labels.forEachIndexed { i, label ->
             Text(
                 label, style = T.label, textAlign = TextAlign.Center,
-                color = if (i >= futureFrom) c.muted.copy(alpha = 0.4f) else if (i in frozen) c.ice else if (i == hi) c.ink else c.muted,
+                color = if (i in frozen) c.ice else if (i == hi) c.ink else c.muted,
                 modifier = Modifier.weight(1f),
             )
         }
     }
 }
 
-/** Bars / lines mode switcher for the Insights chart. Each segment is icon-only,
- *  so it carries the same long-press tooltip + content description as IconAction. */
-@OptIn(ExperimentalMaterial3Api::class)
+/** Bars / lines mode switcher for the week graph. */
 @Composable
 fun GraphSwitch(lines: Boolean, onChange: (Boolean) -> Unit) {
     val c = H.c
     Row(Modifier.clip(CircleShape).border(1.dp, c.line, CircleShape).padding(3.dp)) {
         listOf(false to G.Bars, true to G.Line).forEach { (mode, glyph) ->
-            val label = if (mode) "Lines" else "Bars"
-            TooltipBox(
-                positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
-                tooltip = {
-                    PlainTooltip(containerColor = c.ink, contentColor = c.bg) {
-                        Text(label, style = T.small)
-                    }
-                },
-                state = rememberTooltipState(),
-            ) {
-                Box(
-                    Modifier.size(width = 38.dp, height = 28.dp).clip(CircleShape)
-                        .background(if (lines == mode) c.accentSoft else Color.Transparent)
-                        .semantics {
-                            contentDescription = label
-                            role = Role.Button
-                            selected = lines == mode
-                        }
-                        .clickable(onClickLabel = label) { onChange(mode) },
-                    contentAlignment = Alignment.Center,
-                ) { Glyph(glyph, color = if (lines == mode) c.accent else c.muted, size = 18.dp) }
-            }
+            Box(
+                Modifier.size(width = 38.dp, height = 28.dp).clip(CircleShape)
+                    .background(if (lines == mode) c.accentSoft else Color.Transparent)
+                    .clickable { onChange(mode) },
+                contentAlignment = Alignment.Center,
+            ) { Glyph(glyph, color = if (lines == mode) c.accent else c.muted, size = 18.dp) }
         }
     }
 }

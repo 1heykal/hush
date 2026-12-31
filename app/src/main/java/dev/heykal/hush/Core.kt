@@ -524,21 +524,18 @@ object Core {
     /** One chart column: a day in WEEK, a Mon–Sun slice of the month in MONTH. */
     data class StatsBucket(
         val start: java.time.LocalDate, val end: java.time.LocalDate,
-        val focusedMs: Long, val screenMs: Long, val sleepMs: Long = 0L,
+        val focusedMs: Long, val screenMs: Long,
     )
 
     data class TaskStat(val title: String, val focusedMs: Long, val sessions: Int)
 
     /**
-     * Aggregates for a calendar week (Mon–Sun) or month: the current one when
-     * the offset passed to [periodStats] is 0, an earlier one when negative (never a
-     * future period). The current period counts up to [elapsedEnd] (today), so
-     * future days chart as empty, never as data; a past period is fully elapsed.
-     * [prevFocusedMs] is the matching slice of the period before it — for the
-     * current period the same elapsed slice (last week Mon–same weekday, last
-     * month 1st–same day), for a past period the whole previous period — so
-     * [deltaPct] always compares like with like. Null when that slice had no
-     * focus to compare against.
+     * Aggregates for the current calendar week (Mon–Sun) or month, counted up to
+     * [elapsedEnd] (today): future days of the period chart as empty, never as data.
+     * [prevFocusedMs] is the same elapsed slice of the previous period (last week
+     * Mon–same weekday, last month 1st–same day), so [deltaPct] compares like with
+     * like instead of a partial period against a full one. Null when the previous
+     * slice had no focus to compare against.
      */
     data class PeriodStats(
         val period: StatsPeriod,
@@ -564,35 +561,28 @@ object Core {
         period: StatsPeriod,
         today: java.time.LocalDate,
         zone: java.time.ZoneId,
-        offset: Int = 0,
-        sleepByDay: Map<java.time.LocalDate, Long> = emptyMap(),
     ): PeriodStats {
-        val off = offset.coerceAtMost(0).toLong()
         val start: java.time.LocalDate
         val end: java.time.LocalDate
-        val elapsedEnd: java.time.LocalDate
         val prevStart: java.time.LocalDate
         val prevEnd: java.time.LocalDate
         when (period) {
             StatsPeriod.WEEK -> {
-                start = today.minusDays((today.dayOfWeek.value - 1).toLong()).plusWeeks(off)
+                start = today.minusDays((today.dayOfWeek.value - 1).toLong())
                 end = start.plusDays(6)
-                elapsedEnd = if (off == 0L) today else end
                 prevStart = start.minusDays(7)
-                prevEnd = prevStart.plusDays((elapsedEnd.toEpochDay() - start.toEpochDay()))
+                prevEnd = prevStart.plusDays((today.toEpochDay() - start.toEpochDay()))
             }
             StatsPeriod.MONTH -> {
-                start = today.withDayOfMonth(1).plusMonths(off)
+                start = today.withDayOfMonth(1)
                 end = start.plusMonths(1).minusDays(1)
-                elapsedEnd = if (off == 0L) today else end
                 prevStart = start.minusMonths(1)
                 val prevLen = prevStart.lengthOfMonth()
-                prevEnd = if (off == 0L) prevStart.plusDays(minOf(today.dayOfMonth, prevLen) - 1L)
-                    else prevStart.plusDays(prevLen - 1L)
+                prevEnd = prevStart.plusDays(minOf(today.dayOfMonth, prevLen) - 1L)
             }
         }
         fun dayOf(s: SessionLog) = java.time.Instant.ofEpochMilli(s.start).atZone(zone).toLocalDate()
-        val cur = sessions.filter { dayOf(it) in start..elapsedEnd }
+        val cur = sessions.filter { dayOf(it) in start..today }
         val prevFocused = sessions.filter { dayOf(it) in prevStart..prevEnd }
             .sumOf { it.focusMs + it.overtimeMs }
 
@@ -621,14 +611,12 @@ object Core {
             }
         }
         val buckets = ranges.map { (bs, be) ->
-            var f = 0L; var sc = 0L; var sl = 0L; var d = bs
+            var f = 0L; var sc = 0L; var d = bs
             while (!d.isAfter(be)) {
-                if (!d.isAfter(elapsedEnd)) {
-                    f += byDay[d] ?: 0L; sc += screenByDay[d] ?: 0L; sl += sleepByDay[d] ?: 0L
-                }
+                if (!d.isAfter(today)) { f += byDay[d] ?: 0L; sc += screenByDay[d] ?: 0L }
                 d = d.plusDays(1)
             }
-            StatsBucket(bs, be, f, sc, sl)
+            StatsBucket(bs, be, f, sc)
         }
 
         val topTasks = cur.groupBy { it.title.trim().ifBlank { "Untitled" }.lowercase() }
@@ -644,10 +632,10 @@ object Core {
 
         var resisted = 0
         var d = start
-        while (!d.isAfter(elapsedEnd)) { resisted += blocksByDay[d.toString()] ?: 0; d = d.plusDays(1) }
+        while (!d.isAfter(today)) { resisted += blocksByDay[d.toString()] ?: 0; d = d.plusDays(1) }
 
         return PeriodStats(
-            period = period, start = start, end = end, elapsedEnd = elapsedEnd,
+            period = period, start = start, end = end, elapsedEnd = today,
             focusedMs = focused,
             breakMs = cur.sumOf { it.breakMs },
             sessions = cur.size,

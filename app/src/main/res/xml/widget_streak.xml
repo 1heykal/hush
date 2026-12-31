@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Legacy provider kept for already-placed widgets; renders the merged Today design. -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:minWidth="110dp" android:minHeight="110dp"
     android:minResizeWidth="110dp" android:minResizeHeight="110dp"
@@ -7,7 +6,7 @@
     android:resizeMode="horizontal|vertical"
     android:updatePeriodMillis="0"
     android:widgetCategory="home_screen"
-    android:widgetFeatures="hide_from_picker"
-    android:initialLayout="@layout/w_today"
-    android:previewImage="@drawable/preview_heatmap"
-    android:description="@string/widget_today_desc" />
+    android:initialLayout="@layout/w_streak_s"
+    android:previewLayout="@layout/w_streak_s"
+    android:previewImage="@drawable/preview_streak"
+    android:description="@string/widget_streak_desc" />

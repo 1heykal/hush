@@ -2,9 +2,10 @@
 <resources>
     <string name="widget_focus_name">Hush Focus</string>
     <string name="widget_focus_desc">Start a focus session in one tap, watch the timer, take your break.</string>
+    <string name="widget_streak_name">Hush Streak</string>
+    <string name="widget_streak_desc">Your focus streak and the last seven days.</string>
     <string name="widget_today_name">Hush Today</string>
-    <string name="widget_today_desc">Your last 15 weeks of focus, with today\'s focused time, resisted opens and streak. Frozen days stay ice-blue.</string>
-    <!-- Legacy Streak/Heatmap providers render Today; labels match in case a host ignores hide_from_picker. -->
-    <string name="widget_streak_name">Hush Today (compact)</string>
-    <string name="widget_heatmap_name">Hush Today</string>
+    <string name="widget_today_desc">Screen time versus yesterday, focused time and blocked opens.</string>
+    <string name="widget_heatmap_name">Hush Heatmap</string>
+    <string name="widget_heatmap_desc">Your last 15 weeks of focus at a glance. Frozen days stay ice-blue.</string>
 </resources>
