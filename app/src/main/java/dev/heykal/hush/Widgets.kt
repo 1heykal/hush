@@ -20,12 +20,15 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.time.format.TextStyle as DayStyle
+import java.time.format.TextStyle
 import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
- * Home Screen widgets (classic RemoteViews: no extra library).
+ * Home Screen widgets (classic RemoteViews: no extra library). Three designs: Focus (adaptive
+ * idle/active), Streak (streak + focused today + week dots), and Today (heatmap grid +
+ * focused/resisted/streak line). HeatmapWidget stays registered as an alias rendering Today,
+ * so already-placed copies keep updating; its provider xml carries hide_from_picker.
  *
  * Updates are event-driven, never on a timer: Engine.sync() (session start, phase change, finish), the app
  * leaving the screen, boot, a date/time change, and one alarm per day-part (18:00 "at risk", then midnight).
@@ -48,15 +51,12 @@ object Widgets {
     private const val TALL_DP = 172   // timer + title + subtitle need about this much height
 
     private val io = Executors.newSingleThreadExecutor()
-    @Volatile private var usageCache: Pair<Long, Usage.Snapshot>? = null
 
     /** Safe from any thread. Work happens on a background thread; [done] runs afterwards (for goAsync receivers). */
     fun refresh(ctx: Context, done: (() -> Unit)? = null) {
         val c = ctx.applicationContext
         io.execute { try { runCatching { refreshNow(c) } } finally { done?.invoke() } }
     }
-
-    fun invalidate() { usageCache = null }
 
     /** Can a session start right now? Same gate as the app: overlay + usage access granted, and apps chosen. */
     fun ready(ctx: Context, d: Data): Boolean = Perms.overlay(ctx) && Perms.usage(ctx) && d.blocked.isNotEmpty()
@@ -76,8 +76,8 @@ object Widgets {
         }
         each(FocusWidget::class.java) { wide, tall -> focus(c, d, wide, tall) }
         each(StreakWidget::class.java) { wide, _ -> streak(c, d, wide) }
-        each(TodayWidget::class.java) { _, _ -> today(c, d) }
-        each(HeatmapWidget::class.java) { _, _ -> heatmap(c, d) }
+        each(TodayWidget::class.java) { wide, _ -> today(c, d, wide) }
+        each(HeatmapWidget::class.java) { wide, _ -> today(c, d, wide) }
         if (any) scheduleNext(c)
     }
 
@@ -89,6 +89,7 @@ object Widgets {
         return PendingIntent.getBroadcast(c, "$action|$task".hashCode(), i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
+    // "tab" extra: 0 Today, 1 Tasks, 2 Read, 3 Insights, 4 Apps sub-screen over Today.
     private fun open(c: Context, tab: Int): PendingIntent = PendingIntent.getActivity(
         c, 1000 + tab,
         Intent(c, MainActivity::class.java).putExtra("tab", tab).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
@@ -241,7 +242,7 @@ object Widgets {
         val ready = perms && d.blocked.isNotEmpty()
         val last = d.sessions.lastOrNull()?.title
         val task = d.tasks.firstOrNull { it.title == last } ?: d.tasks.firstOrNull()
-        val setup = open(c, if (perms) 2 else 0)   // not ready: send the person to the screen that fixes it
+        val setup = open(c, if (perms) 4 else 0)   // not ready: Apps sub-screen picks what to block, Today fixes permissions
 
         rv.setTextViewText(R.id.w_time, Core.clock((task?.focusMin ?: d.prefs.defaultFocus) * 60_000L))
         rv.setTextViewText(R.id.w_title, when {
@@ -315,75 +316,28 @@ object Widgets {
         rv.setTextViewText(R.id.w_sub, Core.dur(focused) + " focused today" + if (held > 0) " - held the line ${held}x" else "")
 
         intArrayOf(R.id.w_l0, R.id.w_l1, R.id.w_l2, R.id.w_l3, R.id.w_l4, R.id.w_l5, R.id.w_l6).forEachIndexed { i, id ->
-            rv.setTextViewText(id, today.minusDays((6 - i).toLong()).dayOfWeek.getDisplayName(DayStyle.NARROW, Locale.getDefault()))
+            rv.setTextViewText(id, today.minusDays((6 - i).toLong()).dayOfWeek.getDisplayName(TextStyle.NARROW, Locale.getDefault()))
         }
         return rv
     }
 
-    // ---------------------------------------------------------------- today
-
-    private fun usage(c: Context): Usage.Snapshot? {
-        val now = System.currentTimeMillis()
-        usageCache?.let { if (now - it.first < 20_000) return it.second }
-        return runCatching { Usage.live(c) }.getOrNull()?.also { usageCache = now to it }
-    }
-
-    private fun today(c: Context, d: Data): RemoteViews {
-        val rv = RemoteViews(c.packageName, R.layout.w_today)
-        val day = LocalDate.now()
-        rv.setTextViewText(R.id.w_date, day.format(DateTimeFormatter.ofPattern("EEE d MMM")))
-
-        // Screen time vs yesterday at the same time of day (0 good, 1 worse, 2 neutral)
-        var kind = 2; var text = "Allow usage access"; var value = "-"
-        val snap = if (Perms.usage(c)) usage(c) else null
-        if (snap != null) {
-            val tot = snap.today.values.sum(); val y = snap.yesterdaySameTime
-            value = Core.dur(tot)
-            when {
-                y <= 0 -> text = "First day of data"
-                tot < y -> { kind = 0; text = "${Core.dur(y - tot)} less than yesterday" }
-                tot > y -> { kind = 1; text = "${Core.dur(tot - y)} more than yesterday" }
-                else -> text = "Same as yesterday"
-            }
-        }
-        rv.setTextViewText(R.id.w_t1_val, value)
-        intArrayOf(R.id.w_t1_good, R.id.w_t1_bad, R.id.w_t1_neu).forEachIndexed { k, id ->
-            rv.setViewVisibility(id, if (k == kind) View.VISIBLE else View.GONE)
-            if (k == kind) rv.setTextViewText(id, text)
-        }
-
-        val t0 = Usage.dayStart(day)
-        val todays = d.sessions.filter { it.start >= t0 }
-        rv.setTextViewText(R.id.w_t2_val, Core.dur(todays.sumOf { it.focusMs + it.overtimeMs }))
-        rv.setTextViewText(R.id.w_t2_neu, if (todays.isEmpty()) "none yet" else "${todays.size} session${if (todays.size == 1) "" else "s"}")
-
-        val blocks = d.blocksByDay[today()] ?: 0
-        rv.setTextViewText(R.id.w_t3_val, blocks.toString())
-        rv.setTextViewText(R.id.w_t3_neu, if (blocks == 0) "all quiet" else "opens stopped")
-
-        rv.setOnClickPendingIntent(R.id.w_tile1, open(c, 3))
-        rv.setOnClickPendingIntent(R.id.w_tile2, open(c, 3))
-        rv.setOnClickPendingIntent(R.id.w_tile3, open(c, 0))
-        rv.setOnClickPendingIntent(R.id.w_root, open(c, 0))
-        rv.setOnClickPendingIntent(R.id.w_refresh, act(c, ACT_REFRESH))
-        return rv
-    }
-
-    // ---------------------------------------------------------------- heatmap
+    // ---------------------------------------------------------------- today (merged)
 
     /**
-     * Last 15 weeks as a bitmap grid (RemoteViews can't draw cells): intensity by focused
-     * minutes via Core.heatLevel, frozen days ice-blue and never filled, today outlined.
-     * Colors come from @color/w_* resources, so values-night gives the dark variant free.
+     * Heatmap grid on top, one line below: focused today, resisted opens, streak.
+     * The grid is a bitmap (RemoteViews can't draw cells): intensity by focused minutes via
+     * Core.heatLevel, frozen days ice-blue and never filled, today outlined. Colors come from
+     * @color/w_* resources, so values-night gives the dark variant free. Narrow placements
+     * (a shrunk Today or legacy Heatmap) show fewer weeks so cells stay readable.
      */
-    private fun heatmap(c: Context, d: Data): RemoteViews {
-        val rv = RemoteViews(c.packageName, R.layout.w_heatmap)
+    private fun today(c: Context, d: Data, wide: Boolean): RemoteViews {
+        val rv = RemoteViews(c.packageName, R.layout.w_today)
         val today = LocalDate.now()
         val zone = ZoneId.systemDefault()
         val focusByDay = d.sessions.groupBy { Instant.ofEpochMilli(it.start).atZone(zone).toLocalDate() }
             .mapValues { (_, v) -> v.sumOf { it.focusMs + it.overtimeMs } }
         val frozen = d.frozenDays()
-        val weeks = 15
+        val weeks = if (wide) 15 else 8
         val start = today.minusDays((weeks * 7 - 1).toLong())
 
         fun col(id: Int, alpha: Int = 255): Int {
@@ -418,14 +372,22 @@ object Widgets {
         }
         rv.setImageViewBitmap(R.id.w_grid, bmp)
 
-        val n = Core.streak(d.sessionDays(), frozen, today)
+        val real = d.sessionDays()
+        val n = Core.streak(real, frozen, today)
+        val atRisk = n > 0 && Core.streakState(today in real, LocalTime.now().hour) == StreakState.AT_RISK
         val t0 = Usage.dayStart(today)
         val focused = d.sessions.filter { it.start >= t0 }.sumOf { it.focusMs + it.overtimeMs }
-        rv.setTextViewText(
-            R.id.w_sub,
-            (if (n == 0) "no streak yet" else "$n day streak") + " - " + Core.dur(focused) + " focused today",
-        )
-        rv.setOnClickPendingIntent(R.id.w_root, open(c, 3))   // Insights, where the full year grid lives
+        val resisted = d.blocksByDay[today()] ?: 0
+        val line = Core.dur(focused) + " focused - resisted ${resisted}x - " + when {
+            n == 0 -> "no streak yet"
+            atRisk -> "$n day streak at risk"
+            else -> "$n day streak"
+        }
+        rv.setTextViewText(R.id.w_sub, line)
+        rv.setTextViewText(R.id.w_sub_risk, line)
+        rv.setViewVisibility(R.id.w_sub, if (atRisk) View.GONE else View.VISIBLE)
+        rv.setViewVisibility(R.id.w_sub_risk, if (atRisk) View.VISIBLE else View.GONE)
+        rv.setOnClickPendingIntent(R.id.w_root, open(c, 3))   // Insights, where the full grid and streak live
         return rv
     }
 
@@ -460,6 +422,10 @@ open class HushWidget : AppWidgetProvider() {
 class FocusWidget : HushWidget()
 class StreakWidget : HushWidget()
 class TodayWidget : HushWidget()
+
+// Legacy provider, kept registered so already-placed widgets keep updating; renders the
+// merged Today design and is hidden from the picker via hide_from_picker in its provider xml
+// (a host may ignore that flag, so its label also reads as a Today variant).
 class HeatmapWidget : HushWidget()
 
 /** Taps from widget buttons. Not exported: only our own PendingIntents reach it. */
@@ -481,7 +447,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
             Widgets.ACT_RESUME -> Engine.resume(ctx)
             Widgets.ACT_SLEEP_STOP -> Engine.stopSleep(ctx)
             Widgets.ACT_SLEEP_KEEP -> Engine.keepSleeping(ctx)
-            Widgets.ACT_REFRESH -> Widgets.invalidate()
+            Widgets.ACT_REFRESH -> Unit   // redraw below is the whole job now
         }
         val p = goAsync()
         Widgets.refresh(ctx) { p.finish() }
@@ -491,7 +457,6 @@ class WidgetActionReceiver : BroadcastReceiver() {
 /** Date change, clock change, timezone change and our own 18:00 / midnight alarm: just redraw. */
 class WidgetClockReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, i: Intent?) {
-        Widgets.invalidate()
         val p = goAsync()
         Widgets.refresh(ctx) { p.finish() }
     }

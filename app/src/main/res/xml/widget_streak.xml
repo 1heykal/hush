@@ -7,6 +7,5 @@
     android:updatePeriodMillis="0"
     android:widgetCategory="home_screen"
     android:initialLayout="@layout/w_streak_s"
-    android:previewLayout="@layout/w_streak_s"
     android:previewImage="@drawable/preview_streak"
     android:description="@string/widget_streak_desc" />

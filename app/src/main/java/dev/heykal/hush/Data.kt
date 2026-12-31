@@ -247,7 +247,7 @@ object Codec {
         val d0 = Prefs()
         val prefs = if (p == null) d0 else Prefs(
             p.optInt("theme", d0.theme).let { if (it == 3) 1 else it },
-            if (p.has("style")) p.optInt("style", 0).coerceIn(0, 10)
+            if (p.has("style")) p.optInt("style", 0).coerceIn(0, 11)
             else if (p.optBoolean("wild", p.optInt("theme", 0) == 3)) 1 else 0,
             p.optInt("icon", 0).coerceIn(0, 11),
             p.optString("focusTone", d0.focusTone), p.optString("breakTone", d0.breakTone),

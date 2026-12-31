@@ -21,6 +21,7 @@ class Pal(
 ) {
     val wild: Boolean get() = style == 1       // Riso: misregistered two-ink print
     val sharp: Boolean get() = style == 2 || style == 4 || style == 5  // Bauhaus/Broadsheet/Swiss
+    val flat: Boolean get() = style == 11      // Flat: cardless, content on the bg
 
     fun stroke(r: Int) = when (r) { 0 -> ink; 1 -> accent; 2 -> moss; 3 -> clay; 4 -> sun; else -> muted }
     fun fill(r: Int) = when (r) { 1 -> accentSoft; 2 -> mossSoft; 3 -> claySoft; 4 -> sunSoft; else -> Color.Transparent }
@@ -138,9 +139,19 @@ val OceanDarkPal = Pal(true, Color(0xFF0A3049), Color(0xFF0F4258), Color(0xFFEFF
     Color(0xFF6BD6AE), Color(0xFF14402F), Color(0xFFFF9A8A), Color(0xFF4A2A38), Color(0xFFF2C25C), Color(0xFF453016),
     Color(0xFF6BD6EE), Color(0xFF144A5E), Color(0xFF8FB3E8), Color(0xFF1E3A5E), style = 10)
 
-val STYLE_NAMES = listOf("Classic", "Riso", "Bauhaus", "Garden", "Broadsheet", "Swiss", "Dusk", "Mono", "Candy", "Desert", "Ocean")
+// ---- Flat: Classic inks, no cards (HCard goes transparent; surface kept for dialogs/overlay) ----
+val FlatPal = Pal(false, Color(0xFFF3EFE6), Color(0xFFFBF9F3), Color(0xFF211E19), Color(0xFF7A7366), Color(0xFFE2DBCB),
+    Color(0xFF2F4A87), Color.White, Color(0xFFE3E8F4),
+    Color(0xFF4F8160), Color(0xFFE1EBDD), Color(0xFFC4553A), Color(0xFFF5DDD3), Color(0xFFD9A21B), Color(0xFFF6E9BF),
+    Color(0xFF4A90C4), Color(0xFFDCEBF7), Color(0xFF6C5B9E), Color(0xFFE6E0F2), style = 11)
+val FlatDarkPal = Pal(true, Color(0xFF171512), Color(0xFF201E1A), Color(0xFFEEE9DD), Color(0xFF9A9384), Color(0xFF38342D),
+    Color(0xFFA9BDF0), Color(0xFF14192A), Color(0xFF26304A),
+    Color(0xFF8FBE9F), Color(0xFF22332A), Color(0xFFE58C74), Color(0xFF40261F), Color(0xFFE8C25A), Color(0xFF3B3216),
+    Color(0xFF7FB8E0), Color(0xFF1E3040), Color(0xFFB3A6E0), Color(0xFF2A2440), style = 11)
 
-/** Style (0..10) x mode: every style has a light and a dark variant. */
+val STYLE_NAMES = listOf("Classic", "Riso", "Bauhaus", "Garden", "Broadsheet", "Swiss", "Dusk", "Mono", "Candy", "Desert", "Ocean", "Flat")
+
+/** Style (0..11) x mode: every style has a light and a dark variant. */
 fun palFor(style: Int, dark: Boolean): Pal = when (style) {
     1 -> if (dark) WildDarkPal else WildPal
     2 -> if (dark) BauhausDarkPal else BauhausPal
@@ -152,6 +163,7 @@ fun palFor(style: Int, dark: Boolean): Pal = when (style) {
     8 -> if (dark) CandyDarkPal else CandyPal
     9 -> if (dark) DesertDarkPal else DesertPal
     10 -> if (dark) OceanDarkPal else OceanPal
+    11 -> if (dark) FlatDarkPal else FlatPal
     else -> if (dark) DarkPal else LightPal
 }
 
