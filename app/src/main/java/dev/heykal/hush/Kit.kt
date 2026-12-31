@@ -14,9 +14,14 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,6 +40,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -96,6 +106,8 @@ enum class G(val d: String) {
     Camera("M4,8 h3 l2,-2.5 h6 L17,8 h3 v11 h-16 z M12,17 a3.5,3.5 0 1,0 0.01,0 z"),
     Image("M4,5 h16 v14 h-16 z M4,16 l5,-5 4,4 3,-3 4,4 M9,9 a1.6,1.6 0 1,0 0.01,0 z"),
     Copy("M9,9 h11 v11 h-11 z M5,15 V4 h11"),
+    Star("M12,3.5 l2.6,5.4 5.9,.8 -4.3,4.1 1,5.9 -5.2,-2.8 -5.2,2.8 1,-5.9 -4.3,-4.1 5.9,-.8 z"),
+    Heart("M12,20.5 C7,16.5 3.5,13.2 3.5,9.3 A4.6,4.6 0 0,1 12,6.6 A4.6,4.6 0 0,1 20.5,9.3 C20.5,13.2 17,16.5 12,20.5 z"),
     Share("M6.5,12 a2.5,2.5 0 1,0 0.01,0 z M17.5,5.5 a2.5,2.5 0 1,0 0.01,0 z M17.5,18.5 a2.5,2.5 0 1,0 0.01,0 z M8.7,10.8 L15.3,6.7 M8.7,13.2 L15.3,17.3"),
 }
 
@@ -347,6 +359,59 @@ fun IconBtn(g: G, onClick: () -> Unit, tint: Color = H.c.ink) {
     val c = H.c
     Box(Modifier.size(44.dp).clip(c.pillShape).background(if (c.wild || c.sharp) c.surface else Color.Transparent).border(c.borderW, c.edge, c.pillShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
         Glyph(g, color = tint, size = 22.dp)
+    }
+}
+
+/**
+ * Icon-only circular action, no visible label: the word lives in a long-press
+ * tooltip (Material3 TooltipBox + PlainTooltip) and in the content description,
+ * so the row stays clear without losing meaning. Active = filled glyph on an
+ * accent-soft disc with an accent ring. [bordered] off for quiet top-row
+ * actions (share/bookmark) that already sit on the card surface.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun IconAction(
+    g: G, label: String, onClick: () -> Unit,
+    active: Boolean = false, filled: Boolean = active, bordered: Boolean = true,
+    size: Dp = 40.dp, glyphSize: Dp = 20.dp,
+) {
+    val c = H.c
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = {
+            PlainTooltip(containerColor = c.ink, contentColor = c.bg) {
+                Text(label, style = T.small)
+            }
+        },
+        state = rememberTooltipState(),
+    ) {
+        Box(
+            Modifier.size(size).clip(c.pillShape)
+                .background(if (active) c.accentSoft else Color.Transparent)
+                .then(
+                    if (bordered) Modifier.border(
+                        c.borderW,
+                        if (c.wild || c.sharp) c.ink else if (active) c.accent else c.line,
+                        c.pillShape,
+                    ) else Modifier
+                )
+                .semantics {
+                    contentDescription = label
+                    role = Role.Button
+                    selected = active
+                }
+                .clickable(onClickLabel = label, onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Glyph(
+                g,
+                color = if (active) c.accent else c.muted,
+                size = glyphSize,
+                weight = if (active) 2.2f else 1.8f,
+                filled = filled,
+            )
+        }
     }
 }
 

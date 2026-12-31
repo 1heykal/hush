@@ -915,7 +915,12 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
 
 /** One card shape for Today's Picks and Saved: kind + domain row, serif title, why, share, bookmark. */
 @Composable
-private fun PickCard(kind: String, title: String, why: String, url: String, isSaved: Boolean, onToggleSave: () -> Unit) {
+private fun PickCard(
+    kind: String, title: String, why: String, url: String, isSaved: Boolean,
+    done: Boolean? = null, mark: String = SavedMark.NONE,
+    onSetState: ((Boolean, String) -> Unit)? = null, meta: String? = null,
+    onToggleSave: () -> Unit,
+) {
     val c = H.c
     val ctx = LocalContext.current
     HCard(onClick = {
@@ -927,29 +932,53 @@ private fun PickCard(kind: String, title: String, why: String, url: String, isSa
                 (android.net.Uri.parse(url).host?.removePrefix("www.") ?: "") + " \u2197",
                 style = T.small, color = c.accent,
             )
-            Box(
-                Modifier.size(36.dp).clip(CircleShape).clickable {
-                    val text = if (why.isBlank()) "$title\n$url" else "$title \u2014 $why\n$url"
-                    val send = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, text)
-                    }
-                    runCatching { ctx.startActivity(Intent.createChooser(send, "Share pick")) }
-                },
-                contentAlignment = Alignment.Center,
-            ) {
-                Glyph(G.Share, color = c.muted, size = 20.dp)
-            }
-            Box(
-                Modifier.size(36.dp).clip(CircleShape).clickable { onToggleSave() },
-                contentAlignment = Alignment.Center,
-            ) {
-                Glyph(G.Bookmark, color = if (isSaved) c.accent else c.muted, size = 20.dp, filled = isSaved)
-            }
+            IconAction(G.Share, "Share", {
+                val text = if (why.isBlank()) "$title\n$url" else "$title \u2014 $why\n$url"
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, text)
+                }
+                runCatching { ctx.startActivity(Intent.createChooser(send, "Share pick")) }
+            }, bordered = false, size = 36.dp)
+            IconAction(
+                G.Bookmark,
+                if (isSaved) "Remove" else "Save for later",
+                onToggleSave,
+                active = isSaved, bordered = false, size = 36.dp,
+            )
         }
         Spacer(Modifier.height(4.dp))
         Text(title, style = T.h, color = c.ink)
         if (why.isNotBlank()) Text(why, style = T.small, color = c.muted)
+        if (meta != null) {
+            Spacer(Modifier.height(6.dp))
+            Text(meta, style = T.small, color = c.muted)
+        }
+        if (done != null && onSetState != null) {
+            // Icon-only actions, words in long-press tooltips: check moves
+            // Saved -> Done (tooltip says Read/Watched/Listened by kind) or
+            // undoes back to Saved; star/heart go straight to Done+Liked/Loved
+            // and toggle the mark while staying in Done.
+            val liked = done && mark == SavedMark.LIKED
+            val loved = done && mark == SavedMark.LOVED
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                IconAction(
+                    G.Check,
+                    if (done) "Done \u00b7 back to Saved" else "Mark ${doneLabel(kind, url).lowercase()}",
+                    {
+                        if (done) onSetState(false, SavedMark.NONE) else onSetState(true, SavedMark.NONE)
+                    },
+                    active = done, filled = false,
+                )
+                IconAction(G.Star, if (liked) "Liked" else "Like", {
+                    onSetState(true, if (liked) SavedMark.NONE else SavedMark.LIKED)
+                }, active = liked)
+                IconAction(G.Heart, if (loved) "Loved" else "Love", {
+                    onSetState(true, if (loved) SavedMark.NONE else SavedMark.LOVED)
+                }, active = loved)
+            }
+        }
     }
 }
 
@@ -996,17 +1025,26 @@ fun TasksScreen(onStarted: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Header("Tasks", "Presets you can start in one tap") { IconBtn(G.Plus, { creating = true }) }
         var picksRefresh by remember { mutableIntStateOf(Daily.refreshCount(ctx)) }
+        val picks = Daily.recs(ctx, picksRefresh)
+        // Every pick shown lands in History (deduped by URL, first-shown kept).
+        LaunchedEffect(picks.map { it.url }) {
+            val now = System.currentTimeMillis()
+            Store.update { st ->
+                st.copy(pickHistory = st.pickHistory.withShown(
+                    picks.map { PickHistoryItem(it.kind, it.title, it.why, it.url, now) }))
+            }
+        }
         LazyColumn(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item(key = "daily_head") {
                 var refresh by remember { mutableIntStateOf(Daily.refreshCount(ctx)) }
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("TODAY'S PICKS", style = T.label, color = c.muted, modifier = Modifier.weight(1f))
-                    Chip("Saved \u00b7 ${d.saved.size}", false) { showSaved = true }
+                    Chip("Saved \u00b7 ${d.saved.count { !it.done }}", false) { showSaved = true }
                     Spacer(Modifier.width(8.dp))
                     Chip("Refresh picks", false) { refresh = Daily.bumpRefresh(ctx); picksRefresh = refresh }
                 }
             }
-            items(Daily.recs(ctx, picksRefresh), key = { it.kind }) { r ->
+            items(picks, key = { it.kind }) { r ->
                 val isSaved = d.saved.any { it.url == r.url }
                 PickCard(r.kind, r.title, r.why, r.url, isSaved) {
                     Store.update { s ->
@@ -1918,11 +1956,13 @@ private enum class SavedBucket(val label: String) {
     All("All"), Books("Books"), Podcasts("Podcasts"), Blogs("Blog posts"), Videos("Videos"), Other("Other")
 }
 
-private fun savedBucket(item: SavedItem): SavedBucket {
-    val host = runCatching { java.net.URI(item.url).host?.lowercase() ?: "" }.getOrDefault("")
+private fun savedBucket(item: SavedItem): SavedBucket = savedBucket(item.kind, item.url)
+
+private fun savedBucket(kind: String, url: String): SavedBucket {
+    val host = runCatching { java.net.URI(url).host?.lowercase() ?: "" }.getOrDefault("")
     val videoHost = listOf("youtube.com", "youtu.be", "vimeo.com", "twitch.tv", "dailymotion.com")
         .any { host == it || host.endsWith(".$it") }
-    return when (item.kind.trim().uppercase()) {
+    return when (kind.trim().uppercase()) {
         "BOOK", "BOOKS" -> SavedBucket.Books
         "PODCAST", "PODCASTS", "AUDIO" -> SavedBucket.Podcasts
         "VIDEO", "VIDEOS", "FILM" -> SavedBucket.Videos
@@ -1932,54 +1972,199 @@ private fun savedBucket(item: SavedItem): SavedBucket {
     }
 }
 
+/** What finishing this kind is called, for the done check on its card. */
+private fun doneLabel(kind: String, url: String): String = when (savedBucket(kind, url)) {
+    SavedBucket.Books, SavedBucket.Blogs -> "Read"
+    SavedBucket.Videos -> "Watched"
+    SavedBucket.Podcasts -> "Listened"
+    else -> "Done"
+}
+
 @Composable
 fun SavedScreen(onBack: () -> Unit) {
     val c = H.c
+    val ctx = LocalContext.current
     val d by Store.data.collectAsState()
+    // Three lists only: Saved (not consumed yet), Done (consumed, with an
+    // optional Liked/Loved mark), History (every pick ever shown).
+    // Kind chips filter within whichever list is open; Done also filters by mark.
+    var list by rememberSaveable { mutableStateOf("saved") }
     var filter by rememberSaveable { mutableStateOf(SavedBucket.All.name) }
-    val counts = remember(d.saved) {
-        val m = d.saved.groupingBy { savedBucket(it) }.eachCount()
-        SavedBucket.entries.associateWith { if (it == SavedBucket.All) d.saved.size else (m[it] ?: 0) }
+    var markFilter by rememberSaveable { mutableStateOf(SavedMark.NONE) }  // NONE here = All marks
+    val tabs = listOf("saved", "done", "history")
+    val isHistory = list == "history"
+    val isDone = list == "done"
+    val savedCount = d.saved.count { !it.done }
+    val doneCount = d.saved.count { it.done }
+    val inList = when {
+        isHistory -> emptyList()
+        isDone -> d.saved.filter { it.done }
+        else -> d.saved.filter { !it.done }
+    }
+    val markCounts = remember(inList) {
+        mapOf(
+            SavedMark.NONE to inList.size,
+            SavedMark.LIKED to inList.count { it.cleanMark == SavedMark.LIKED },
+            SavedMark.LOVED to inList.count { it.cleanMark == SavedMark.LOVED },
+        )
+    }
+    val markShown = if (isDone && markFilter != SavedMark.NONE)
+        inList.filter { it.cleanMark == markFilter } else inList
+    val counts = remember(markShown, d.pickHistory, isHistory) {
+        val m = if (isHistory) d.pickHistory.groupingBy { savedBucket(it.kind, it.url) }.eachCount()
+            else markShown.groupingBy { savedBucket(it) }.eachCount()
+        val total = if (isHistory) d.pickHistory.size else markShown.size
+        SavedBucket.entries.associateWith { if (it == SavedBucket.All) total else (m[it] ?: 0) }
     }
     // Other only appears when something actually lands there.
     val buckets = SavedBucket.entries.filter { it != SavedBucket.Other || (counts[it] ?: 0) > 0 }
     val selected = SavedBucket.entries.firstOrNull { it.name == filter } ?: SavedBucket.All
-    val shown = if (selected == SavedBucket.All) d.saved else d.saved.filter { savedBucket(it) == selected }
+    val shown = if (selected == SavedBucket.All) markShown else markShown.filter { savedBucket(it) == selected }
+    val shownHistory = if (selected == SavedBucket.All) d.pickHistory
+        else d.pickHistory.filter { savedBucket(it.kind, it.url) == selected }
+    val listLabel = when (list) { "done" -> "Done"; "history" -> "History"; else -> "Saved" }
+    val listEmpty = if (isHistory) d.pickHistory.isEmpty() else inList.isEmpty()
+    val shownEmpty = if (isHistory) shownHistory.isEmpty() else shown.isEmpty()
+    fun toastFor(done: Boolean, mark: String) = Toast.makeText(
+        ctx,
+        when {
+            !done -> "Back to Saved"
+            mark == SavedMark.LIKED -> "Done \u00b7 Liked"
+            mark == SavedMark.LOVED -> "Done \u00b7 Loved"
+            else -> "Moved to Done"
+        },
+        Toast.LENGTH_SHORT,
+    ).show()
     Column(Modifier.fillMaxSize()) {
-        Header("Saved", "Your read-later list. Yours forever.", back = onBack)
-        if (d.saved.isNotEmpty()) {
+        Header("Saved", "Saved, done, and every pick you've seen.", back = onBack)
+        if (d.saved.isNotEmpty() || d.pickHistory.isNotEmpty()) {
+            Box(Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
+                Segmented(
+                    listOf(
+                        "Saved \u00b7 $savedCount",
+                        "Done \u00b7 $doneCount",
+                        "History \u00b7 ${d.pickHistory.size}",
+                    ),
+                    selected = tabs.indexOf(list).coerceAtLeast(0),
+                ) { i -> list = tabs[i] }
+            }
+            if (isDone) Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Chip("All \u00b7 ${markCounts[SavedMark.NONE] ?: 0}", markFilter == SavedMark.NONE) { markFilter = SavedMark.NONE }
+                Chip("Liked \u00b7 ${markCounts[SavedMark.LIKED] ?: 0}", markFilter == SavedMark.LIKED) { markFilter = SavedMark.LIKED }
+                Chip("Loved \u00b7 ${markCounts[SavedMark.LOVED] ?: 0}", markFilter == SavedMark.LOVED) { markFilter = SavedMark.LOVED }
+            }
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 buckets.forEach { b ->
-                    Chip("${b.label} · ${counts[b] ?: 0}", selected == b) { filter = b.name }
+                    Chip("${b.label} \u00b7 ${counts[b] ?: 0}", selected == b) { filter = b.name }
                 }
             }
         }
-        if (d.saved.isEmpty()) {
+        if (d.saved.isEmpty() && d.pickHistory.isEmpty()) {
             Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Glyph(G.Bookmark, color = c.muted, size = 40.dp)
                 Spacer(Modifier.height(12.dp))
                 Text("Nothing saved yet", style = T.title, color = c.ink)
                 Text("Tap the bookmark on any pick and it lives here.", style = T.body, color = c.muted, textAlign = TextAlign.Center)
             }
-        } else if (shown.isEmpty()) {
+        } else if (listEmpty) {
+            Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Glyph(
+                    when (list) { "done" -> G.Check; "history" -> G.Bookmark; else -> G.Bookmark },
+                    color = c.muted, size = 40.dp,
+                )
+                Spacer(Modifier.height(12.dp))
+                Text("Nothing in $listLabel yet", style = T.title, color = c.ink)
+                Text(
+                    when (list) {
+                        "done" -> "Finished something? Tap the check on a saved card and it moves here. Long-press any icon to see what it does."
+                        "history" -> "Picks you see in Today's Picks land here."
+                        else -> "Everything's done. New bookmarks land here."
+                    },
+                    style = T.body, color = c.muted, textAlign = TextAlign.Center,
+                )
+            }
+        } else if (shownEmpty) {
             Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Glyph(G.Bookmark, color = c.muted, size = 40.dp)
                 Spacer(Modifier.height(12.dp))
-                Text("No ${selected.label.lowercase()} saved", style = T.title, color = c.ink)
-                Text("Bookmark one from Today's picks and it shows up here.", style = T.body, color = c.muted, textAlign = TextAlign.Center)
+                Text(
+                    when {
+                        isDone && markFilter != SavedMark.NONE && selected == SavedBucket.All ->
+                            "Nothing ${markFilter} in Done yet"
+                        else -> "No ${selected.label.lowercase()} in $listLabel"
+                    },
+                    style = T.title, color = c.ink,
+                )
+                Text("Try another filter.", style = T.body, color = c.muted, textAlign = TextAlign.Center)
             }
         }
         LazyColumn(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(shown, key = { it.url }) { r ->
-                PickCard(r.kind, r.title, r.why, r.url, isSaved = true) {
-                    Store.update { s -> s.copy(saved = s.saved.filterNot { it.url == r.url }) }
+            if (isHistory) {
+                items(shownHistory, key = { "hist_" + it.url }) { r ->
+                    val existing = d.saved.firstOrNull { it.url == r.url }
+                    PickCard(
+                        r.kind, r.title, r.why, r.url, isSaved = existing != null,
+                        // Reflects its state now; unsaved reads as not-done.
+                        done = existing?.done ?: false,
+                        mark = existing?.cleanMark ?: SavedMark.NONE,
+                        onSetState = { done, mark ->
+                            Store.update { s ->
+                                if (s.saved.any { it.url == r.url })
+                                    s.copy(saved = s.saved.map { if (it.url == r.url) it.withState(done, mark) else it })
+                                else s.copy(saved = listOf(
+                                    SavedItem(r.kind, r.title, r.why, r.url, System.currentTimeMillis()).withState(done, mark)) + s.saved)
+                            }
+                            toastFor(done, mark)
+                        },
+                        meta = "Shown " + shownLabel(r.shownAt),
+                    ) {
+                        // Bookmark toggles membership; off deletes entirely.
+                        Store.update { s ->
+                            if (s.saved.any { it.url == r.url })
+                                s.copy(saved = s.saved.filterNot { it.url == r.url })
+                            else s.copy(saved = listOf(
+                                SavedItem(r.kind, r.title, r.why, r.url, System.currentTimeMillis())) + s.saved)
+                        }
+                    }
+                }
+            } else {
+                items(shown, key = { it.url }) { r ->
+                    PickCard(
+                        r.kind, r.title, r.why, r.url, isSaved = true,
+                        done = r.done,
+                        mark = r.cleanMark,
+                        onSetState = { done, mark ->
+                            Store.update { s ->
+                                s.copy(saved = s.saved.map { if (it.url == r.url) it.withState(done, mark) else it })
+                            }
+                            toastFor(done, mark)
+                        },
+                    ) {
+                        // Bookmark off deletes the item entirely, whichever list it is in.
+                        Store.update { s -> s.copy(saved = s.saved.filterNot { it.url == r.url }) }
+                    }
                 }
             }
         }
+    }
+}
+
+/** "today" / "yesterday" / "31 Dec 2026" for a history card's first-shown date. */
+private fun shownLabel(at: Long): String {
+    if (at <= 0) return "earlier"
+    val date = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDate()
+    return when (date) {
+        LocalDate.now() -> "today"
+        LocalDate.now().minusDays(1) -> "yesterday"
+        else -> date.format(DateTimeFormatter.ofPattern("d MMM yyyy"))
     }
 }
 

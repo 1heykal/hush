@@ -60,7 +60,56 @@ data class Routine(
     }
 }
 
-data class SavedItem(val kind: String, val title: String, val why: String, val url: String, val at: Long)
+/** Mark on a done item: none, liked, or loved (mutually exclusive). */
+object SavedMark {
+    const val NONE = "none"
+    const val LIKED = "liked"
+    const val LOVED = "loved"
+    fun clean(v: String?): String = when (v?.trim()?.lowercase()) {
+        LIKED -> LIKED; LOVED -> LOVED; else -> NONE
+    }
+}
+
+/** Wire encoding in the saved item's "status" field. New values:
+ *  "saved" | "done" | "done:liked" | "done:loved". The short-lived
+ *  liked/loved-as-lists values decode too: "later" -> saved,
+ *  "liked" -> done+liked, "loved" -> done+loved. Missing/unknown -> saved. */
+object SavedState {
+    fun encode(done: Boolean, mark: String): String = when {
+        !done -> "saved"
+        SavedMark.clean(mark) == SavedMark.NONE -> "done"
+        else -> "done:" + SavedMark.clean(mark)
+    }
+    fun decode(v: String?): Pair<Boolean, String> = when (v?.trim()?.lowercase()) {
+        "done" -> true to SavedMark.NONE
+        "done:liked", "liked" -> true to SavedMark.LIKED
+        "done:loved", "loved" -> true to SavedMark.LOVED
+        else -> false to SavedMark.NONE
+    }
+}
+
+/** A pick that was shown in Today's Picks. shownAt = first time it appeared. */
+data class PickHistoryItem(val kind: String, val title: String, val why: String, val url: String, val shownAt: Long)
+
+const val PICK_HISTORY_CAP = 500
+
+/** Record shown picks: deduped by URL (first-shown date kept), newest first, capped. */
+fun List<PickHistoryItem>.withShown(shown: List<PickHistoryItem>): List<PickHistoryItem> {
+    val known = mapTo(HashSet()) { it.url }
+    val fresh = shown.filter { it.url.isNotBlank() && known.add(it.url) }
+    if (fresh.isEmpty()) return this
+    return (fresh + this).take(PICK_HISTORY_CAP)
+}
+
+data class SavedItem(
+    val kind: String, val title: String, val why: String, val url: String, val at: Long,
+    val done: Boolean = false,               // false = Saved (not consumed yet), true = Done
+    val mark: String = SavedMark.NONE,       // liked/loved; only meaningful when done
+) {
+    val cleanMark: String get() = if (done) SavedMark.clean(mark) else SavedMark.NONE
+    fun withState(done: Boolean, mark: String): SavedItem =
+        copy(done = done, mark = if (done) SavedMark.clean(mark) else SavedMark.NONE)
+}
 // Parked distraction. image is a bare filename under filesDir/jots/ (see JotImages);
 // the file itself is NOT in the JSON backup, only this name travels with it.
 data class Jot(val id: String, val text: String, val at: Long, val done: Boolean = false, val image: String? = null)
@@ -84,7 +133,8 @@ data class Data(
     val sleeps: List<SleepLog> = emptyList(),
     val sleepStart: Long = 0,           // running sleep tracking since this epoch ms, 0 = not tracking
     val sleepPromptAt: Long = 0,        // last "are you awake?" prompt, for the 30 min cooldown
-    val saved: List<SavedItem> = emptyList(),  // bookmarks: read-later, untouched by suggestions file changes
+    val saved: List<SavedItem> = emptyList(),  // bookmarks (Saved/Done, liked/loved marks), untouched by suggestions file changes
+    val pickHistory: List<PickHistoryItem> = emptyList(),  // every pick ever shown, newest first
     val jots: List<Jot> = emptyList(),          // parked distractions, checked off after the session
     val pendingRating: String? = null,          // session id awaiting a Struggled/Okay/Deep rating
     val routines: List<Routine> = emptyList(),  // daily routines of tasks; renew every morning
@@ -156,7 +206,11 @@ object Codec {
         o.put("sleeps", JSONArray().also { a -> d.sleeps.forEach { a.put(JSONObject().put("start", it.start).put("end", it.end)) } })
         o.put("sleepStart", d.sleepStart).put("sleepPromptAt", d.sleepPromptAt)
         o.put("saved", JSONArray().also { a -> d.saved.forEach { a.put(JSONObject()
-            .put("kind", it.kind).put("title", it.title).put("why", it.why).put("url", it.url).put("at", it.at)) } })
+            .put("kind", it.kind).put("title", it.title).put("why", it.why).put("url", it.url).put("at", it.at)
+            .put("status", SavedState.encode(it.done, it.mark))) } })
+        o.put("pickHistory", JSONArray().also { a -> d.pickHistory.forEach { a.put(JSONObject()
+            .put("kind", it.kind).put("title", it.title).put("why", it.why).put("url", it.url)
+            .put("shownAt", it.shownAt)) } })
         o.put("jots", JSONArray().also { a -> d.jots.forEach { a.put(JSONObject()
             .put("id", it.id).put("text", it.text).put("at", it.at).put("done", it.done)
             .put("image", it.image ?: JSONObject.NULL)) } })
@@ -254,7 +308,17 @@ object Codec {
             for (i in 0 until a.length()) a.getJSONObject(i).let { sleeps.add(SleepLog(it.getLong("start"), it.getLong("end"))) }
         }
         val saved = ArrayList<SavedItem>()
-        o.optJSONArray("saved").each { saved.add(SavedItem(it.optString("kind"), it.optString("title"), it.optString("why"), it.optString("url"), it.optLong("at"))) }
+        o.optJSONArray("saved").each {
+            // Optional: saves/backups from before marks have no status -> Saved.
+            val (done, mark) = SavedState.decode(it.optString("status"))
+            saved.add(SavedItem(it.optString("kind"), it.optString("title"), it.optString("why"), it.optString("url"), it.optLong("at"), done, mark))
+        }
+        // Optional: saves/backups from before picks history have no list.
+        val pickHistory = ArrayList<PickHistoryItem>()
+        o.optJSONArray("pickHistory").each {
+            pickHistory.add(PickHistoryItem(it.optString("kind"), it.optString("title"),
+                it.optString("why"), it.optString("url"), it.optLong("shownAt")))
+        }
         val jots = ArrayList<Jot>()
         o.optJSONArray("jots").each { jots.add(Jot(it.optString("id").ifBlank { UUID.randomUUID().toString() }, it.optString("text"), it.optLong("at"), it.optBoolean("done"),
             // Optional (older saves/backups have no image). Basename only: a
@@ -279,6 +343,7 @@ object Codec {
         return Data(
             acc, o.optString("deviceId", fallbackDevice), prefs, blocked, tasks, sessions, days, bbd, active,
             restored, restoreUsed, sleeps, o.optLong("sleepStart", 0), o.optLong("sleepPromptAt", 0), saved,
+            pickHistory.distinctBy { it.url }.take(PICK_HISTORY_CAP),
             jots, if (o.isNull("pendingRating")) null else o.optString("pendingRating").ifBlank { null },
             routines,
         )
