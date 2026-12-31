@@ -27,6 +27,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -103,7 +104,7 @@ fun SetupCard(p: PermState, f: Fixes, everything: Boolean = false) {
 // ---------------------------------------------------------------- today
 
 @Composable
-fun TodayScreen(perms: PermState, fix: Fixes, goTab: (Int) -> Unit, openSettings: () -> Unit) {
+fun TodayScreen(perms: PermState, fix: Fixes, goTab: (Int) -> Unit, openSettings: () -> Unit, openApps: () -> Unit) {
     val c = H.c
     val ctx = LocalContext.current
     val d by Store.data.collectAsState()
@@ -128,6 +129,7 @@ fun TodayScreen(perms: PermState, fix: Fixes, goTab: (Int) -> Unit, openSettings
     var cycle by rememberSaveable { mutableStateOf(d.prefs.draftCycle) }
     var rounds by rememberSaveable { mutableIntStateOf(d.prefs.draftRounds.coerceIn(2, 8)) }
     var longBreak by rememberSaveable { mutableIntStateOf(d.prefs.draftLongBreak) }
+    var customize by remember { mutableStateOf(false) }   // setup controls, collapsed by default
     fun saveDraft() = Store.update {
         it.copy(prefs = it.prefs.copy(
             draftOpen = open, draftMinutes = minutes, draftBreak = breakMinutes, draftTaskId = sel,
@@ -137,102 +139,54 @@ fun TodayScreen(perms: PermState, fix: Fixes, goTab: (Int) -> Unit, openSettings
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Header("Today", LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, d MMMM"))) {
-            IconBtn(if (dark) G.Sun else G.Moon, { Store.update { it.copy(prefs = it.prefs.copy(theme = if (dark) 1 else 2)) } })
-            IconBtn(G.Sliders, openSettings)
+            IconAction(
+                if (dark) G.Sun else G.Moon, if (dark) "Light mode" else "Dark mode",
+                { Store.update { it.copy(prefs = it.prefs.copy(theme = if (dark) 1 else 2)) } },
+                size = 44.dp, glyphSize = 22.dp, tint = c.ink,
+                bg = if (c.wild || c.sharp) c.surface else Color.Transparent,
+            )
+            IconAction(
+                G.Sliders, "Settings", openSettings,
+                size = 44.dp, glyphSize = 22.dp, tint = c.ink,
+                bg = if (c.wild || c.sharp) c.surface else Color.Transparent,
+            )
         }
         Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            SetupCard(perms, fix)
-            HCard(tint = c.accentSoft) {
-                val q = Daily.quote()
-                Text("TODAY'S QUOTE", style = T.label, color = c.muted)
-                Spacer(Modifier.height(6.dp))
-                Text("\u201C${q.text}\u201D", style = T.h, color = c.ink)
-                Spacer(Modifier.height(4.dp))
-                Text("- ${q.author}", style = T.small, color = c.muted)
-            }
-
+            // Idle: setup, start card, quote, then the rest. Active: timer only
+            // (plus the blocking warning and parked jots below it) - no quote,
+            // stats or sleep card competing with the clock.
+            if (a == null) SetupCard(perms, fix)
             if (a == null) {
                 HCard {
-                    Doodle(Art.Sprout, Modifier.fillMaxWidth().height(116.dp))
-                    Spacer(Modifier.height(8.dp))
-                    Text("Ready when you are", style = T.title, color = c.ink)
-                    Text(
-                        if (d.blocked.isEmpty()) "Pick the apps you want out of the way first." else "${d.blocked.size} apps will be blocked.",
-                        style = T.body, color = c.muted,
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Chip("Quick", sel == null) { sel = null; saveDraft() }
-                        d.tasks.forEach { t -> Chip(t.title, sel == t.id) {
-                            sel = t.id; minutes = t.focusMin; breakMinutes = t.breakMin
-                            cycle = t.rounds > 0
-                            if (t.rounds > 0) { rounds = t.rounds; longBreak = t.longBreakMin }
-                            saveDraft()
-                        } }
-                    }
+                    // Summary of the persisted draft first, Start directly under
+                    // it; every control that edits the draft sits behind Customize.
+                    val task = d.tasks.firstOrNull { it.id == sel }
+                    val effBreak = if (breakMinutes > 0) breakMinutes else d.prefs.defaultBreak
+                    val summary = listOfNotNull(
+                        task?.title ?: "Quick",
+                        if (open) "Until I resume" else "$minutes min focus",
+                        if (open) null else if (cycle) "$effBreak min break"
+                            else if (breakMinutes > 0) "$breakMinutes min break" else "No break",
+                        if (!open && cycle) "$rounds rounds" else null,
+                        if (!open && cycle) "Long break $longBreak min" else null,
+                    ).joinToString(" \u00b7 ")
+                    Text("READY WHEN YOU ARE", style = T.label, color = c.muted)
+                    Spacer(Modifier.height(6.dp))
+                    Text(summary, style = T.h, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(14.dp))
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (open) "No timer" else "Focus for", style = T.body, color = c.muted, modifier = Modifier.weight(1f))
-                        if (!open) Stepper(minutes, "min", { minutes = it; saveDraft() }, 1, 480)
-                    }
-                    if (!open) {
-                        Spacer(Modifier.height(10.dp))
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(if (breakMinutes > 0) "Then a break of" else "No break after", style = T.body, color = c.muted, modifier = Modifier.weight(1f))
-                            Stepper(breakMinutes, "min", { breakMinutes = it; saveDraft() }, 0, 180)
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Text("Tap a number to type exact minutes.", style = T.small, color = c.muted)
-                    }
-                    if (!open) {
-                        Spacer(Modifier.height(10.dp))
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Pomodoro cycles", style = T.body, color = c.ink)
-                                Text("Overtime waits for you between rounds", style = T.small, color = c.muted)
-                            }
-                            Switch(cycle, { cycle = it; saveDraft() }, colors = switchColors())
-                        }
-                        if (cycle) {
-                            Spacer(Modifier.height(10.dp))
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text("Rounds", style = T.body, color = c.muted, modifier = Modifier.weight(1f))
-                                Stepper(rounds, "rounds", { rounds = it; saveDraft() }, 2, 8, step = 1)
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text("Long break", style = T.body, color = c.muted, modifier = Modifier.weight(1f))
-                                Stepper(longBreak, "min", { longBreak = it; saveDraft() }, 0, 120)
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                "$rounds rounds · ${minutes}m focus · ${if (breakMinutes > 0) breakMinutes else d.prefs.defaultBreak}m break · long break ${longBreak}m",
-                                style = T.small, color = c.accent,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Until I resume", style = T.body, color = c.ink)
-                            Text("Block with no end time", style = T.small, color = c.muted)
-                        }
-                        Switch(open, { open = it; saveDraft() }, colors = switchColors())
-                    }
-                    Spacer(Modifier.height(16.dp))
                     val label = when {
                         !perms.overlay -> "Allow display over apps first"
                         !perms.usage -> "Allow usage access first"
                         d.blocked.isEmpty() -> "Choose apps to block"
                         open -> "Block until I resume"
-                        cycle -> "Start cycle · $rounds rounds"
+                        cycle -> "Start cycle \u00b7 $rounds rounds"
                         else -> "Start $minutes min focus"
                     }
                     HButton(label, {
                         when {
                             !perms.overlay -> fix.overlay()
                             !perms.usage -> fix.usage()
-                            d.blocked.isEmpty() -> goTab(2)
+                            d.blocked.isEmpty() -> openApps()
                             else -> {
                                 if (!perms.notif) fix.notifications()
                                 val t = d.tasks.firstOrNull { it.id == sel }
@@ -248,6 +202,106 @@ fun TodayScreen(perms: PermState, fix: Fixes, goTab: (Int) -> Unit, openSettings
                             }
                         }
                     }, Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(6.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            Modifier.clip(c.pillShape)
+                                .clickable(onClickLabel = if (customize) "Hide customize" else "Customize") { customize = !customize }
+                                .padding(vertical = 6.dp, horizontal = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Customize", style = T.body, color = c.accent)
+                            Glyph(
+                                G.ChevronDown, color = c.accent, size = 18.dp,
+                                modifier = Modifier.rotate(if (customize) 180f else 0f),
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        // Apps lives behind this line now that it has no tab of its own.
+                        Row(
+                            Modifier.clip(c.pillShape).clickable { openApps() }.padding(vertical = 6.dp, horizontal = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                when {
+                                    d.blocked.isEmpty() -> "Pick apps to block"
+                                    d.blocked.size == 1 -> "1 app blocked"
+                                    else -> "${d.blocked.size} apps blocked"
+                                },
+                                style = T.small, color = c.accent, maxLines = 1,
+                            )
+                            Text(" \u203a", style = T.small, color = c.accent)
+                        }
+                    }
+                    if (customize) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Chip("Quick", sel == null) { sel = null; saveDraft() }
+                            d.tasks.forEach { t -> Chip(t.title, sel == t.id) {
+                                sel = t.id; minutes = t.focusMin; breakMinutes = t.breakMin
+                                cycle = t.rounds > 0
+                                if (t.rounds > 0) { rounds = t.rounds; longBreak = t.longBreakMin }
+                                saveDraft()
+                            } }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (open) "No timer" else "Focus for", style = T.body, color = c.muted, modifier = Modifier.weight(1f))
+                            if (!open) Stepper(minutes, "min", { minutes = it; saveDraft() }, 1, 480)
+                        }
+                        if (!open) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(if (breakMinutes > 0) "Then a break of" else "No break after", style = T.body, color = c.muted, modifier = Modifier.weight(1f))
+                                Stepper(breakMinutes, "min", { breakMinutes = it; saveDraft() }, 0, 180)
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text("Tap a number to type exact minutes.", style = T.small, color = c.muted)
+                        }
+                        if (!open) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Pomodoro cycles", style = T.body, color = c.ink)
+                                    Text("Overtime waits for you between rounds", style = T.small, color = c.muted)
+                                }
+                                Switch(cycle, { cycle = it; saveDraft() }, colors = switchColors())
+                            }
+                            if (cycle) {
+                                Spacer(Modifier.height(10.dp))
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Rounds", style = T.body, color = c.muted, modifier = Modifier.weight(1f))
+                                    Stepper(rounds, "rounds", { rounds = it; saveDraft() }, 2, 8, step = 1)
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Long break", style = T.body, color = c.muted, modifier = Modifier.weight(1f))
+                                    Stepper(longBreak, "min", { longBreak = it; saveDraft() }, 0, 120)
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    "$rounds rounds \u00b7 ${minutes}m focus \u00b7 ${if (breakMinutes > 0) breakMinutes else d.prefs.defaultBreak}m break \u00b7 long break ${longBreak}m",
+                                    style = T.small, color = c.accent,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Until I resume", style = T.body, color = c.ink)
+                                Text("Block with no end time", style = T.small, color = c.muted)
+                            }
+                            Switch(open, { open = it; saveDraft() }, colors = switchColors())
+                        }
+                    }
+                }
+                HCard(tint = c.accentSoft) {
+                    val q = Daily.quote()
+                    Text("TODAY'S QUOTE", style = T.label, color = c.muted)
+                    Spacer(Modifier.height(6.dp))
+                    Text("\u201C${q.text}\u201D", style = T.h, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.height(4.dp))
+                    Text("- ${q.author}", style = T.small, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             } else {
                 if ((!perms.usage || !perms.overlay) && d.blocked.isNotEmpty()) {
@@ -269,36 +323,38 @@ fun TodayScreen(perms: PermState, fix: Fixes, goTab: (Int) -> Unit, openSettings
             if (a == null && pendingLog != null) RatingCard(pendingLog)
             if (d.jots.any { !it.done }) ParkedCard(d.jots)
 
-            // stats
-            val tot = usage?.today?.values?.sum() ?: 0L
-            val y = usage?.yesterdaySameTime ?: 0L
-            val pct = if (y > 0) ((tot - y) * 100f / y).toInt() else 0
-            val sub = when {
-                !perms.usage -> "Allow usage access"
-                y <= 0 -> "so far today"
-                pct <= -1 -> "${-pct}% less than yesterday"
-                pct >= 1 -> "$pct% more than yesterday"
-                else -> "same as yesterday"
-            }
-            val subColor = when { !perms.usage || y <= 0 || pct == 0 -> c.muted; pct < 0 -> c.moss; else -> c.clay }
-            val t0 = Usage.dayStart(LocalDate.now())
-            val focusToday = d.sessions.filter { it.start >= t0 }.sumOf { it.focusMs + it.overtimeMs }
-            HCard(onClick = { goTab(3) }) {
-                Text("SCREEN TIME", style = T.label, color = c.muted)
-                Text(if (perms.usage) Core.dur(tot) else "-", style = T.display, color = c.ink)
-                Text(sub, style = T.small, color = subColor)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                HCard(Modifier.weight(1f)) {
-                    Text("FOCUSED", style = T.label, color = c.muted)
-                    Text(Core.dur(focusToday), style = T.title, color = c.ink)
+            if (a == null) {
+                // stats
+                val tot = usage?.today?.values?.sum() ?: 0L
+                val y = usage?.yesterdaySameTime ?: 0L
+                val pct = if (y > 0) ((tot - y) * 100f / y).toInt() else 0
+                val sub = when {
+                    !perms.usage -> "Allow usage access"
+                    y <= 0 -> "so far today"
+                    pct <= -1 -> "${-pct}% less than yesterday"
+                    pct >= 1 -> "$pct% more than yesterday"
+                    else -> "same as yesterday"
                 }
-                HCard(Modifier.weight(1f)) {
-                    Text("RESISTED", style = T.label, color = c.muted)
-                    Text("${d.blocksByDay[today()] ?: 0}x", style = T.title, color = c.ink)
+                val subColor = when { !perms.usage || y <= 0 || pct == 0 -> c.muted; pct < 0 -> c.moss; else -> c.clay }
+                val t0 = Usage.dayStart(LocalDate.now())
+                val focusToday = d.sessions.filter { it.start >= t0 }.sumOf { it.focusMs + it.overtimeMs }
+                HCard(onClick = { goTab(3) }) {
+                    Text("SCREEN TIME", style = T.label, color = c.muted)
+                    Text(if (perms.usage) Core.dur(tot) else "-", style = T.display, color = c.ink)
+                    Text(sub, style = T.small, color = subColor)
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    HCard(Modifier.weight(1f)) {
+                        Text("FOCUSED", style = T.label, color = c.muted)
+                        Text(Core.dur(focusToday), style = T.title, color = c.ink)
+                    }
+                    HCard(Modifier.weight(1f)) {
+                        Text("RESISTED", style = T.label, color = c.muted)
+                        Text("${d.blocksByDay[today()] ?: 0}x", style = T.title, color = c.ink)
+                    }
+                }
+                SleepCard(d, perms, fix)
             }
-            SleepCard(d, perms, fix)
             Spacer(Modifier.height(8.dp))
         }
     }
@@ -381,7 +437,7 @@ private fun JotThumb(name: String, size: androidx.compose.ui.unit.Dp, onClick: (
         value = withContext(Dispatchers.IO) { decodeJotBitmap(ctx, name, 256)?.asImageBitmap() }
     }
     Box(
-        Modifier.size(size).clip(RoundedCornerShape(10.dp)).background(H.c.accentSoft).clickable { onClick() },
+        Modifier.size(size).clip(RoundedCornerShape(10.dp)).background(H.c.accentSoft).clickable(onClickLabel = "View jot image") { onClick() },
         contentAlignment = Alignment.Center,
     ) {
         val b = bmp
@@ -457,21 +513,6 @@ private fun copyAllJots(ctx: Context, jots: List<Jot>) {
     Toast.makeText(ctx, if (open.size == 1) "Copied 1 jot" else "Copied ${open.size} jots", Toast.LENGTH_SHORT).show()
 }
 
-/** Small icon+label action used on jot rows and in the image viewer. */
-@Composable
-private fun JotAction(glyph: G, label: String, onClick: () -> Unit) {
-    val c = H.c
-    Row(
-        Modifier.clip(CircleShape).border(1.dp, c.line, CircleShape).clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Glyph(glyph, color = c.accent, size = 15.dp)
-        Spacer(Modifier.width(5.dp))
-        Text(label, style = T.small, color = c.ink)
-    }
-}
-
 /** Full-screen jot image: tap outside or Close to dismiss; copy/save act on the jot. */
 @Composable
 private fun JotImageViewer(jot: Jot, onDone: () -> Unit) {
@@ -494,15 +535,16 @@ private fun JotImageViewer(jot: Jot, onDone: () -> Unit) {
                 Glyph(G.Image, color = c.muted, size = 32.dp)
             }
             if (jot.text.isNotBlank()) Text(jot.text, style = T.body, color = c.ink)
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                JotAction(G.Copy, "Copy") { copyJot(ctx, jot) }
-                JotAction(G.Download, "Save image") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                IconAction(G.Copy, "Copy", { copyJot(ctx, jot) })
+                IconAction(G.Download, "Save image", {
                     scope.launch {
                         val ok = withContext(Dispatchers.IO) { JotImages.saveToGallery(ctx, name) }
                         Toast.makeText(ctx, if (ok) "Saved to Pictures/Hush" else "Couldn't save image", Toast.LENGTH_SHORT).show()
                     }
-                }
-                JotAction(G.Close, "Close", onDone)
+                })
+                Spacer(Modifier.weight(1f))
+                IconAction(G.Close, "Close", onDone)
             }
         }
     }
@@ -555,15 +597,12 @@ private fun JotDialog(onDone: () -> Unit) {
                         JotThumb(img, 56.dp) { }
                         Spacer(Modifier.width(10.dp))
                         Text("Image attached", style = T.small, color = c.muted, modifier = Modifier.weight(1f))
-                        Box(
-                            Modifier.size(32.dp).clip(CircleShape).clickable { JotImages.delete(ctx, img); image = null },
-                            contentAlignment = Alignment.Center,
-                        ) { Glyph(G.Close, color = c.muted, size = 15.dp) }
+                        IconAction(G.Close, "Remove image", { JotImages.delete(ctx, img); image = null }, bordered = false, size = 36.dp)
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    JotAction(G.Image, "Gallery") { gallery.launch(arrayOf("image/*")) }
-                    JotAction(G.Camera, "Camera") {
+                    IconAction(G.Image, if (image == null) "Gallery" else "Replace image", { gallery.launch(arrayOf("image/*")) })
+                    IconAction(G.Camera, "Camera", {
                         val f = JotImages.newCapture(ctx)
                         captureName = f.name
                         val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "dev.heykal.hush.files", f)
@@ -571,7 +610,7 @@ private fun JotDialog(onDone: () -> Unit) {
                             JotImages.delete(ctx, f.name); captureName = null
                             Toast.makeText(ctx, "No camera app found", Toast.LENGTH_SHORT).show()
                         }
-                    }
+                    })
                 }
                 Text("Written down, out of your head. It waits under the timer.", style = T.small, color = c.muted)
             }
@@ -624,19 +663,19 @@ private fun ParkedCard(jots: List<Jot>) {
     HCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("PARKED FOR LATER", style = T.label, color = c.clay, modifier = Modifier.weight(1f))
-            JotAction(G.Plus, "Jot") { jotOpen = true }
+            IconAction(G.Plus, "Jot", { jotOpen = true }, size = 36.dp)
             Spacer(Modifier.width(8.dp))
-            JotAction(G.Copy, "Copy all") { copyAllJots(ctx, open) }
+            IconAction(G.Copy, "Copy all", { copyAllJots(ctx, open) }, size = 36.dp)
         }
         Spacer(Modifier.height(6.dp))
         open.forEach { j ->
             Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier.size(28.dp).clip(CircleShape).border(1.5.dp, c.moss, CircleShape)
-                            .clickable { Engine.toggleJot(j.id) },
-                        contentAlignment = Alignment.Center,
-                    ) { Glyph(G.Check, color = c.moss, size = 15.dp, weight = 2.4f) }
+                    IconAction(
+                        G.Check, "Mark done", { Engine.toggleJot(j.id) },
+                        size = 28.dp, glyphSize = 15.dp, tint = c.moss, glyphWeight = 2.4f,
+                        bg = Color.Transparent, borderColor = c.moss, borderWidth = 1.5.dp,
+                    )
                     Spacer(Modifier.width(10.dp))
                     if (j.image != null) {
                         JotThumb(j.image, 44.dp) { viewing = j }
@@ -646,28 +685,25 @@ private fun ParkedCard(jots: List<Jot>) {
                         j.text.ifBlank { "Photo" }, style = T.body, color = c.ink,
                         modifier = Modifier.weight(1f),
                     )
-                    Box(
-                        Modifier.size(32.dp).clip(CircleShape).clickable { Engine.deleteJot(ctx, j.id) },
-                        contentAlignment = Alignment.Center,
-                    ) { Glyph(G.Close, color = c.muted, size = 15.dp) }
                 }
                 Spacer(Modifier.height(6.dp))
                 Row(
-                    Modifier.padding(start = 38.dp).horizontalScroll(rememberScrollState()),
+                    Modifier.padding(start = 38.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (j.text.isNotBlank() || j.image != null) JotAction(G.Copy, "Copy") { copyJot(ctx, j) }
-                    if (j.image != null) JotAction(G.Download, "Save image") {
+                    if (j.text.isNotBlank() || j.image != null)
+                        IconAction(G.Copy, "Copy", { copyJot(ctx, j) }, size = 36.dp, glyphSize = 18.dp)
+                    if (j.image != null) IconAction(G.Download, "Save image", {
                         val name = j.image
                         scope.launch {
                             val ok = withContext(Dispatchers.IO) { JotImages.saveToGallery(ctx, name) }
                             Toast.makeText(ctx, if (ok) "Saved to Pictures/Hush" else "Couldn't save image", Toast.LENGTH_SHORT).show()
                         }
-                    }
-                    JotAction(G.Image, if (j.image == null) "Gallery" else "Replace") {
+                    }, size = 36.dp, glyphSize = 18.dp)
+                    IconAction(G.Image, if (j.image == null) "Gallery" else "Replace image", {
                         attachId = j.id; gallery.launch(arrayOf("image/*"))
-                    }
-                    JotAction(G.Camera, "Camera") {
+                    }, size = 36.dp, glyphSize = 18.dp)
+                    IconAction(G.Camera, "Camera", {
                         val f = JotImages.newCapture(ctx)
                         attachId = j.id; captureName = f.name
                         val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "dev.heykal.hush.files", f)
@@ -675,7 +711,8 @@ private fun ParkedCard(jots: List<Jot>) {
                             JotImages.delete(ctx, f.name); attachId = null; captureName = null
                             Toast.makeText(ctx, "No camera app found", Toast.LENGTH_SHORT).show()
                         }
-                    }
+                    }, size = 36.dp, glyphSize = 18.dp)
+                    IconAction(G.Trash, "Delete jot", { Engine.deleteJot(ctx, j.id) }, size = 36.dp, glyphSize = 18.dp)
                 }
             }
         }
@@ -705,6 +742,26 @@ private fun RatingCard(log: SessionLog) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             TextButton(onClick = { Engine.dismissRating() }) { Text("Skip", color = c.muted) }
         }
+    }
+}
+
+/** Jot + pause as icon actions under the primary button; tooltips carry the words. */
+@Composable
+private fun ActiveIconRow(onJot: () -> Unit, onPause: (() -> Unit)?, pauseLabel: String = "Pause") {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+        IconAction(G.Pencil, "Jot a distraction", onJot, size = 44.dp, glyphSize = 22.dp)
+        if (onPause != null) {
+            Spacer(Modifier.width(12.dp))
+            IconAction(G.Pause, pauseLabel, onPause, size = 44.dp, glyphSize = 22.dp)
+        }
+    }
+}
+
+/** Finishing from overtime/break/paused: available, but quiet and separated. */
+@Composable
+private fun QuietFinish(onFinish: () -> Unit) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        TextButton(onClick = onFinish) { Text("Finish session", style = T.small, color = H.c.muted) }
     }
 }
 
@@ -840,72 +897,80 @@ private fun ActiveCard(a: Active, blockedCount: Int, defaultBreak: Int) {
             )
         }
         Spacer(Modifier.height(16.dp))
-        if (a.paused) Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // One primary button per phase; jot/pause are icon actions under it;
+        // ending early (hold) or finishing sits quieter, separated below.
+        if (a.paused) Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             HButton(
                 when {
                     Core.resumeFinishes(a) -> "Finish & log session"
                     a.cycle && a.nextRound && (a.pausedPhase ?: a.phase) == Phase.BREAK ->
-                        "Resume · start round ${a.round + 1}"
+                        "Resume \u00b7 start round ${a.round + 1}"
                     else -> "Resume"
                 },
                 { Engine.resume(ctx) }, Modifier.fillMaxWidth(),
             )
-            HButton("Jot something down", { jotOpen = true }, Modifier.fillMaxWidth(), Kind.Ghost)
-            if (!Core.resumeFinishes(a))
-                HButton("Finish session", { Engine.finish(ctx) }, Modifier.fillMaxWidth(), Kind.Ghost)
+            ActiveIconRow({ jotOpen = true }, onPause = null)
+            if (!Core.resumeFinishes(a)) {
+                Spacer(Modifier.height(4.dp))
+                QuietFinish { Engine.finish(ctx) }
+            }
         } else when (a.phase) {
-            Phase.FOCUS -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                HButton("Jot a distraction", { jotOpen = true }, Modifier.fillMaxWidth(), Kind.Ghost)
-                HButton("Break now · $breakLen min", { breakChoice = true }, Modifier.fillMaxWidth(), Kind.Soft)
-                HButton("Pause", { Engine.pause(ctx) }, Modifier.fillMaxWidth(), Kind.Ghost)
-                Text(
-                    "Resume this session after the break with the time left, or start the block over.",
-                    style = T.small, color = c.muted, modifier = Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
-                )
-                HoldButton("Hold to end early", { Engine.finish(ctx) }, Modifier.fillMaxWidth())
+            Phase.FOCUS -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                HButton("Break now \u00b7 $breakLen min", { breakChoice = true }, Modifier.fillMaxWidth())
+                ActiveIconRow({ jotOpen = true }, onPause = { Engine.pause(ctx) })
+                Spacer(Modifier.height(8.dp))
+                HoldButton("Hold to end early", { Engine.finish(ctx) }, Modifier.fillMaxWidth(), quiet = true)
             }
-            Phase.OPEN -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                HButton("Jot a distraction", { jotOpen = true }, Modifier.fillMaxWidth(), Kind.Ghost)
-                HoldButton("Hold to resume my apps", { Engine.finish(ctx) }, Modifier.fillMaxWidth())
+            Phase.OPEN -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ActiveIconRow({ jotOpen = true }, onPause = null)
+                Spacer(Modifier.height(8.dp))
+                HoldButton("Hold to resume my apps", { Engine.finish(ctx) }, Modifier.fillMaxWidth(), quiet = true)
             }
-            Phase.OVERTIME -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                HButton("Jot a distraction", { jotOpen = true }, Modifier.fillMaxWidth(), Kind.Ghost)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    when {
-                        a.cycle && a.round < a.rounds && a.breakMin <= 0 ->
-                            HButton("Start round ${a.round + 1}", { Engine.startNextRound(ctx) }, Modifier.weight(1.4f))
-                        a.cycle && a.round >= a.rounds && a.longBreakMin > 0 ->
-                            HButton("Start long break · ${a.longBreakMin} min", { Engine.toBreak(ctx) }, Modifier.weight(1.4f))
-                        a.cycle && a.round >= a.rounds -> {}
-                        a.cycle ->
-                            HButton("Start break · ${a.breakMin} min", { Engine.toBreak(ctx) }, Modifier.weight(1.4f))
-                        a.breakMin > 0 ->
-                            HButton("${a.breakMin} min break", { Engine.toBreak(ctx) }, Modifier.weight(1.4f), Kind.Soft)
-                    }
-                    HButton("Finish", { Engine.finish(ctx) }, Modifier.weight(1f),
-                        if (a.cycle && !(a.round >= a.rounds && a.longBreakMin <= 0)) Kind.Ghost else Kind.Primary)
-                }
-                HButton("Pause", { Engine.pause(ctx) }, Modifier.fillMaxWidth(), Kind.Ghost)
-            }
-            Phase.BREAK -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                HButton("Jot something down", { jotOpen = true }, Modifier.fillMaxWidth(), Kind.Ghost)
+            Phase.OVERTIME -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                // Finish is the primary only when there is no break/round to start;
+                // otherwise it drops to the quiet slot below the icon row.
+                val finishIsPrimary = (a.cycle && a.round >= a.rounds && a.longBreakMin <= 0) ||
+                    (!a.cycle && a.breakMin <= 0)
                 when {
-                    a.cycle && a.nextRound -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        HButton("Start round ${a.round + 1} now", { Engine.startNextRound(ctx) }, Modifier.weight(1.4f))
-                        HButton("Finish", { Engine.finish(ctx) }, Modifier.weight(1f), Kind.Ghost)
-                    }
-                    a.earlyBreak -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        HButton("Start focus now", { Engine.skipBreak(ctx) }, Modifier.weight(1.4f))
-                        HButton("Finish", { Engine.finish(ctx) }, Modifier.weight(1f), Kind.Ghost)
-                    }
-                    else -> HButton(if (a.longBreak) "Finish" else "Skip break", { Engine.finish(ctx) }, Modifier.fillMaxWidth(), Kind.Ghost)
+                    a.cycle && a.round < a.rounds && a.breakMin <= 0 ->
+                        HButton("Start round ${a.round + 1}", { Engine.startNextRound(ctx) }, Modifier.fillMaxWidth())
+                    a.cycle && a.round >= a.rounds && a.longBreakMin > 0 ->
+                        HButton("Start long break \u00b7 ${a.longBreakMin} min", { Engine.toBreak(ctx) }, Modifier.fillMaxWidth())
+                    a.cycle && a.round >= a.rounds ->
+                        HButton("Finish", { Engine.finish(ctx) }, Modifier.fillMaxWidth())
+                    a.cycle ->
+                        HButton("Start break \u00b7 ${a.breakMin} min", { Engine.toBreak(ctx) }, Modifier.fillMaxWidth())
+                    a.breakMin > 0 ->
+                        HButton("Start break \u00b7 ${a.breakMin} min", { Engine.toBreak(ctx) }, Modifier.fillMaxWidth())
+                    else ->
+                        HButton("Finish", { Engine.finish(ctx) }, Modifier.fillMaxWidth())
                 }
-                HButton("Pause", { Engine.pause(ctx) }, Modifier.fillMaxWidth(), Kind.Ghost)
+                ActiveIconRow({ jotOpen = true }, onPause = { Engine.pause(ctx) })
+                if (!finishIsPrimary) {
+                    Spacer(Modifier.height(4.dp))
+                    QuietFinish { Engine.finish(ctx) }
+                }
+            }
+            Phase.BREAK -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                when {
+                    a.cycle && a.nextRound ->
+                        HButton("Start round ${a.round + 1} now", { Engine.startNextRound(ctx) }, Modifier.fillMaxWidth())
+                    a.earlyBreak ->
+                        HButton("Start focus now", { Engine.skipBreak(ctx) }, Modifier.fillMaxWidth())
+                    else ->
+                        HButton(if (a.longBreak) "Finish" else "Skip break", { Engine.finish(ctx) }, Modifier.fillMaxWidth())
+                }
+                // Pausing in a break ends the break; the tooltip says so.
+                ActiveIconRow({ jotOpen = true }, onPause = { Engine.pause(ctx) }, pauseLabel = "Pause \u2014 ends break")
+                if ((a.cycle && a.nextRound) || a.earlyBreak) {
+                    Spacer(Modifier.height(4.dp))
+                    QuietFinish { Engine.finish(ctx) }
+                }
             }
             // Legacy phase: advance() migrates it on the next tick; Finish still works meanwhile.
-            Phase.BREAK_OVERTIME -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                HButton("Jot something down", { jotOpen = true }, Modifier.fillMaxWidth(), Kind.Ghost)
+            Phase.BREAK_OVERTIME -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 HButton("Finish", { Engine.finish(ctx) }, Modifier.fillMaxWidth())
+                ActiveIconRow({ jotOpen = true }, onPause = null)
             }
         }
     }
@@ -1019,52 +1084,50 @@ fun TasksScreen(onStarted: () -> Unit) {
             Toast.makeText(ctx, importJsonFile(ctx, text), Toast.LENGTH_LONG).show()
         }
     }
-    var showSaved by rememberSaveable { mutableStateOf(false) }
-    if (showSaved) { SavedScreen { showSaved = false }; return }
+    var routineMenu by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
-        Header("Tasks", "Presets you can start in one tap") { IconBtn(G.Plus, { creating = true }) }
-        var picksRefresh by remember { mutableIntStateOf(Daily.refreshCount(ctx)) }
-        val picks = Daily.recs(ctx, picksRefresh)
-        // Every pick shown lands in History (deduped by URL, first-shown kept).
-        LaunchedEffect(picks.map { it.url }) {
-            val now = System.currentTimeMillis()
-            Store.update { st ->
-                st.copy(pickHistory = st.pickHistory.withShown(
-                    picks.map { PickHistoryItem(it.kind, it.title, it.why, it.url, now) }))
-            }
-        }
+        // No header + here: each section carries its own, so + always says what it makes.
+        Header("Tasks", "Presets you can start in one tap")
         LazyColumn(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item(key = "daily_head") {
-                var refresh by remember { mutableIntStateOf(Daily.refreshCount(ctx)) }
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("TODAY'S PICKS", style = T.label, color = c.muted, modifier = Modifier.weight(1f))
-                    Chip("Saved \u00b7 ${d.saved.count { !it.done }}", false) { showSaved = true }
+            item(key = "routines_head") {
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (c.style == 7) "> routines" else c.cased("ROUTINES"), style = c.labelStyle, color = c.muted, modifier = Modifier.weight(1f))
+                    IconAction(G.Plus, "New routine", { creatingRoutine = true })
                     Spacer(Modifier.width(8.dp))
-                    Chip("Refresh picks", false) { refresh = Daily.bumpRefresh(ctx); picksRefresh = refresh }
-                }
-            }
-            items(picks, key = { it.kind }) { r ->
-                val isSaved = d.saved.any { it.url == r.url }
-                PickCard(r.kind, r.title, r.why, r.url, isSaved) {
-                    Store.update { s ->
-                        if (isSaved) s.copy(saved = s.saved.filterNot { it.url == r.url })
-                        else s.copy(saved = listOf(SavedItem(r.kind, r.title, r.why, r.url, System.currentTimeMillis())) + s.saved)
+                    Box {
+                        IconAction(G.More, "Import or export routines", { routineMenu = true })
+                        DropdownMenu(
+                            expanded = routineMenu,
+                            onDismissRequest = { routineMenu = false },
+                            containerColor = c.surface,
+                            tonalElevation = 0.dp,
+                            shadowElevation = 6.dp,
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Import routines", style = T.body, color = c.ink) },
+                                onClick = { routineMenu = false; routineImportLauncher.launch(arrayOf("*/*")) },
+                                leadingIcon = { Glyph(G.Download, color = c.muted, size = 18.dp) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Export routines", style = T.body, color = c.ink) },
+                                onClick = { routineMenu = false; exportRoutinesFile(ctx) },
+                                leadingIcon = { Glyph(G.Upload, color = c.muted, size = 18.dp) },
+                            )
+                        }
                     }
                 }
             }
-            item(key = "routines_head") {
-                Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (c.style == 7) "> routines" else c.cased("ROUTINES"), style = c.labelStyle, color = c.muted, modifier = Modifier.weight(1f))
-                    IconBtn(G.Download, { routineImportLauncher.launch(arrayOf("*/*")) }, tint = c.muted)
-                    Spacer(Modifier.width(6.dp))
-                    IconBtn(G.Upload, { exportRoutinesFile(ctx) }, tint = c.muted)
-                    Spacer(Modifier.width(8.dp))
-                    Chip("New routine", false) { creatingRoutine = true }
-                }
-            }
             if (d.routines.isEmpty()) item(key = "routines_empty") {
-                Text("A routine is a set of tasks for chosen weekdays, renewing each scheduled morning. Tap New routine to build one.", style = T.body, color = c.muted)
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                        .clickable(onClickLabel = "Create a routine") { creatingRoutine = true }
+                        .padding(vertical = 6.dp),
+                ) {
+                    Text("A routine is a set of tasks for chosen weekdays, renewing each scheduled morning.", style = T.body, color = c.muted)
+                    Spacer(Modifier.height(4.dp))
+                    Text("Create a routine \u203a", style = T.body, color = c.accent)
+                }
             }
             // Today's routines lead; off-day ones sit muted under "Not today",
             // still editable (and startable), labelled with their days.
@@ -1078,9 +1141,22 @@ fun TasksScreen(onStarted: () -> Unit) {
             items(routinesOff, key = { "routine_" + it.id }) { r ->
                 RoutineCard(r, d, onStart = { t -> startTask(t, r.id) }, onEdit = { editingRoutine = r })
             }
-            item(key = "tasks_head") { SectionLabel("YOUR TASKS") }
+            item(key = "tasks_head") {
+                Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (c.style == 7) "> your tasks" else c.cased("YOUR TASKS"), style = c.labelStyle, color = c.muted, modifier = Modifier.weight(1f))
+                    IconAction(G.Plus, "New task", { creating = true })
+                }
+            }
             if (d.tasks.isEmpty()) item(key = "tasks_empty") {
-                Text("No tasks yet. Tap + to add one with a focus length and a break.", style = T.body, color = c.muted)
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                        .clickable(onClickLabel = "Create a task") { creating = true }
+                        .padding(vertical = 6.dp),
+                ) {
+                    Text("No tasks yet. Add one with a focus length and a break.", style = T.body, color = c.muted)
+                    Spacer(Modifier.height(4.dp))
+                    Text("Create a task \u203a", style = T.body, color = c.accent)
+                }
             }
             items(d.tasks, key = { it.id }) { t ->
                 HCard(onClick = { editing = t }) {
@@ -1093,10 +1169,11 @@ fun TasksScreen(onStarted: () -> Unit) {
                                 style = T.small, color = c.muted,
                             )
                         }
-                        Box(
-                            Modifier.size(46.dp).clip(CircleShape).background(c.accent).clickable { startTask(t) },
-                            contentAlignment = Alignment.Center,
-                        ) { Glyph(G.Play, color = c.onAccent, size = 20.dp, weight = 2f) }
+                        IconAction(
+                            G.Play, "Start ${t.title}", { startTask(t) },
+                            size = 46.dp, glyphSize = 20.dp, tint = c.onAccent, glyphWeight = 2f,
+                            bg = c.accent, borderColor = Color.Transparent,
+                        )
                     }
                 }
             }
@@ -1158,11 +1235,16 @@ private fun RoutineCard(r: Routine, d: Data, onStart: (Task) -> Unit, onEdit: ()
             Text(r.name.ifBlank { "Routine" }, style = T.h, color = if (scheduled) c.ink else c.muted, modifier = Modifier.weight(1f))
             if (tasks.isNotEmpty()) Text("${tasks.count { it.id in done }}/${tasks.size}", style = T.small, color = if (scheduled) c.moss else c.muted)
             Spacer(Modifier.width(6.dp))
-            IconBtn(G.Pencil, onEdit, tint = c.muted)
+            IconAction(G.Pencil, "Edit routine", onEdit, size = 44.dp, glyphSize = 22.dp, tint = c.muted, bg = if (c.wild || c.sharp) c.surface else Color.Transparent)
         }
         if (r.days != Core.ALL_DAYS) Text(Core.routineDaysLabel(r.days), style = T.small, color = c.muted)
         if (tasks.isEmpty()) {
-            Text("No tasks yet. Tap the pencil to add some.", style = T.small, color = c.muted)
+            Text(
+                "No tasks yet. Add some \u203a", style = T.small, color = c.accent,
+                modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                    .clickable(onClickLabel = "Edit routine") { onEdit() }
+                    .padding(vertical = 4.dp),
+            )
         }
         tasks.forEach { t ->
             val isDone = t.id in done
@@ -1170,15 +1252,14 @@ private fun RoutineCard(r: Routine, d: Data, onStart: (Task) -> Unit, onEdit: ()
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onStart(t) }.padding(vertical = 9.dp, horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    Modifier.size(26.dp).clip(CircleShape)
-                        .background(if (isDone) (if (scheduled) c.moss else c.muted) else Color.Transparent)
-                        .border(2.dp, if (scheduled) c.moss else c.muted, CircleShape)
-                        .clickable {
-                            Store.update { s -> s.copy(routines = s.routines.map { if (it.id == r.id) it.toggleDone(t.id, today) else it }) }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) { if (isDone) Glyph(G.Check, color = c.onAccent, size = 15.dp, weight = 2.6f) }
+                IconAction(
+                    G.Check, if (isDone) "Mark not done" else "Mark done",
+                    { Store.update { s -> s.copy(routines = s.routines.map { if (it.id == r.id) it.toggleDone(t.id, today) else it }) } },
+                    size = 26.dp, glyphSize = 15.dp, tint = c.onAccent, glyphWeight = 2.6f,
+                    showGlyph = isDone,
+                    bg = if (isDone) (if (scheduled) c.moss else c.muted) else Color.Transparent,
+                    borderColor = if (scheduled) c.moss else c.muted, borderWidth = 2.dp,
+                )
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(t.title, style = T.body, color = if (isDone || !scheduled) c.muted else c.ink)
@@ -1217,11 +1298,6 @@ private fun RoutineEditor(routine: Routine?, d: Data, onSave: (Routine) -> Unit,
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(name, { name = it }, singleLine = true, label = { Text("Routine name") }, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth())
                 Text("DAYS", style = T.label, color = c.muted)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Chip("All", days == Core.ALL_DAYS) { days = Core.ALL_DAYS }
-                    Chip("Weekdays", days == Core.WEEKDAYS) { days = Core.WEEKDAYS }
-                    Chip("Weekend", days == Core.WEEKEND) { days = Core.WEEKEND }
-                }
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun").forEachIndexed { i, label ->
                         val day = i + 1
@@ -1240,7 +1316,7 @@ private fun RoutineEditor(routine: Routine?, d: Data, onSave: (Routine) -> Unit,
                             Text(t.title, style = T.body, color = c.ink)
                             Text(taskMeta(t, d.prefs.defaultBreak), style = T.small, color = c.muted)
                         }
-                        IconBtn(G.Close, { included = included - t.id }, tint = c.muted)
+                        IconAction(G.Close, "Remove ${t.title}", { included = included - t.id }, size = 44.dp, glyphSize = 22.dp, tint = c.muted, bg = if (c.wild || c.sharp) c.surface else Color.Transparent)
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1401,7 +1477,7 @@ private fun SectionLabel(text: String) {
 }
 
 @Composable
-fun AppsScreen(perms: PermState, fix: Fixes) {
+fun AppsScreen(perms: PermState, fix: Fixes, onBack: () -> Unit) {
     val c = H.c
     val ctx = LocalContext.current
     val d by Store.data.collectAsState()
@@ -1414,14 +1490,14 @@ fun AppsScreen(perms: PermState, fix: Fixes) {
     }
 
     // Today's foreground time per app, seeded from cache so minutes show on first paint;
-    // refreshed while this tab is open. No usage access -> empty, never a crash.
+    // refreshed while this screen is open. No usage access -> empty, never a crash.
     val usage by produceState<Map<String, Long>>(Usage.cachedToday() ?: emptyMap(), perms.usage) {
         while (perms.usage) {
             value = withContext(Dispatchers.IO) { Usage.refreshToday(ctx) }
             delay(30_000)
         }
     }
-    // The minutes shown are live, but the usage-based sort order is fixed when the tab opens so rows don't
+    // The minutes shown are live, but the usage-based sort order is fixed when the screen opens so rows don't
     // shuffle under your finger every refresh. Selecting/deselecting still re-groups instantly.
     var rank by remember { mutableStateOf<Map<String, Long>?>(null) }
     LaunchedEffect(usage) { if (rank == null && usage.isNotEmpty()) rank = usage }
@@ -1433,10 +1509,55 @@ fun AppsScreen(perms: PermState, fix: Fixes) {
     val installed = remember(apps) { apps.map { it.pkg } }
     val toAdd = remember(installed, d.blocked) { Core.suspectsToAdd(installed, d.blocked) }
     var confirmClear by remember { mutableStateOf(false) }
+    var appsMenu by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
-        Header("Apps", "${d.blocked.size} blocked")
+        Header("Apps", "${d.blocked.size} blocked", back = onBack) {
+            Box {
+                IconAction(G.More, "More actions", { appsMenu = true })
+                DropdownMenu(
+                    expanded = appsMenu,
+                    onDismissRequest = { appsMenu = false },
+                    containerColor = c.surface,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 6.dp,
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (toAdd.isNotEmpty()) "Usual suspects +${toAdd.size}" else "Usual suspects",
+                                style = T.body, color = c.ink,
+                            )
+                        },
+                        onClick = {
+                            appsMenu = false
+                            when {
+                                apps.isEmpty() -> {}
+                                installed.none { it in Core.USUAL_SUSPECTS } ->
+                                    Toast.makeText(ctx, "None of the usual suspects are installed", Toast.LENGTH_SHORT).show()
+                                toAdd.isEmpty() -> Toast.makeText(ctx, "They're all selected already", Toast.LENGTH_SHORT).show()
+                                else -> {
+                                    val n = toAdd.size
+                                    Store.update { it.copy(blocked = it.blocked + toAdd) }   // adds, never replaces
+                                    Toast.makeText(ctx, "Added $n app${if (n == 1) "" else "s"}", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Clear all", style = T.body, color = if (d.blocked.isNotEmpty() && !locked) c.clay else c.muted) },
+                        onClick = { appsMenu = false; confirmClear = true },
+                        enabled = d.blocked.isNotEmpty() && !locked,
+                    )
+                }
+            }
+        }
         Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedTextField(
+                q, { q = it }, singleLine = true, placeholder = { Text("Search apps") },
+                leadingIcon = { Glyph(G.Search, color = c.muted, size = 20.dp) },
+                shape = CircleShape, modifier = Modifier.fillMaxWidth(),
+            )
             if (locked) HCard(tint = H.c.sunSoft) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Glyph(G.Lock, color = c.ink, size = 20.dp)
@@ -1451,31 +1572,6 @@ fun AppsScreen(perms: PermState, fix: Fixes) {
                     Chip("Allow", false, onClick = fix.usage)
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                HButton(
-                    if (toAdd.isNotEmpty()) "Usual suspects +${toAdd.size}" else "Usual suspects",
-                    {
-                        when {
-                            apps.isEmpty() -> {}
-                            installed.none { it in Core.USUAL_SUSPECTS } ->
-                                Toast.makeText(ctx, "None of the usual suspects are installed", Toast.LENGTH_SHORT).show()
-                            toAdd.isEmpty() -> Toast.makeText(ctx, "They're all selected already", Toast.LENGTH_SHORT).show()
-                            else -> {
-                                val n = toAdd.size
-                                Store.update { it.copy(blocked = it.blocked + toAdd) }   // adds, never replaces
-                                Toast.makeText(ctx, "Added $n app${if (n == 1) "" else "s"}", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    },
-                    Modifier.weight(1f), Kind.Soft,
-                )
-                HButton("Clear all", { confirmClear = true }, Modifier.weight(0.7f), Kind.Danger, enabled = d.blocked.isNotEmpty() && !locked)
-            }
-            OutlinedTextField(
-                q, { q = it }, singleLine = true, placeholder = { Text("Search apps") },
-                leadingIcon = { Glyph(G.Search, color = c.muted, size = 20.dp) },
-                shape = CircleShape, modifier = Modifier.fillMaxWidth(),
-            )
         }
         LazyColumn(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)) {
             if (split > 0) item(key = "h_sel") { SectionLabel("BLOCKED  -  $split") }
@@ -1521,39 +1617,10 @@ fun InsightsScreen(perms: PermState) {
             delay(30_000)
         }
     }
-    val zone = ZoneId.systemDefault()
-    // Week navigation: 0 = the 7 days ending today, -1 = the week before, and so on.
-    var weekOffset by rememberSaveable { mutableIntStateOf(0) }
-    val end = LocalDate.now().plusDays(weekOffset * 7L)
-    val dates = (6 downTo 0).map { end.minusDays(it.toLong()) }
-    val screen = dates.map { dt ->
-        if (dt == LocalDate.now()) usage?.today?.values?.sum() ?: 0L else d.days[dt.toString()]?.screenMs ?: 0L
-    }
-    val focus = dates.map { dt -> d.sessions.filter { Instant.ofEpochMilli(it.start).atZone(zone).toLocalDate() == dt }.sumOf { it.focusMs + it.overtimeMs } }
-    val sleep = dates.map { dt -> d.sleepMsOn(dt) }
-    val labels = dates.map { it.dayOfWeek.getDisplayName(DayStyle.NARROW, Locale.getDefault()) }
-    val weekLabel = when (weekOffset) {
-        0 -> "This week"
-        -1 -> "Last week"
-        else -> {
-            val fmt = DateTimeFormatter.ofPattern("MMM d")
-            "${dates.first().format(fmt)} - ${dates.last().format(fmt)}"
-        }
-    }
-
-    val tot = screen.last(); val y = usage?.yesterdaySameTime ?: 0L
-    val headline = when {
-        !perms.usage -> "Allow usage access to see how your day compares."
-        y > 0 && tot < y -> "${Core.dur(y - tot)} less than yesterday by this time."
-        y > 0 && tot > y -> "${Core.dur(tot - y)} more than yesterday by this time."
-        y > 0 -> "Right on yesterday's pace."
-        else -> "Come back after a day of data for your first comparison."
-    }
-    val have = d.streakDays()
-    val frozen = d.frozenDays()
-    val streak = Core.streak(d.sessionDays(), frozen, LocalDate.now())
-    val frozenIdx = dates.indices.filter { dates[it] in frozen }.toSet()
-    val restoreGap = Core.restoreGap(have, LocalDate.now())
+    val streak = Core.streak(d.sessionDays(), d.frozenDays(), LocalDate.now())
+    // restoreGap/restoresLeft feed the restore row inside DashboardCard;
+    // the confirm dialog below still owns the actual restore.
+    val restoreGap = Core.restoreGap(d.streakDays(), LocalDate.now())
     val restoresLeft = Core.restoresLeft(
         d.restoreUsedOn.mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }, LocalDate.now(),
     )
@@ -1563,75 +1630,11 @@ fun InsightsScreen(perms: PermState) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Header("Insights", "Are you getting your time back?")
         Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            DashboardCard(d, streak, usage?.today?.values?.sum())
-            HCard {
-                Text("TODAY, SO FAR", style = T.label, color = c.muted)
-                Text(if (perms.usage) Core.dur(tot) else "-", style = T.display, color = c.ink)
-                Text(headline, style = T.body, color = if (y > 0 && tot < y) c.moss else c.muted)
-            }
-            HCard {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Your week", style = T.h, color = c.ink, modifier = Modifier.weight(1f))
-                    Text(if (streak > 0) "$streak day streak" else "no streak yet", style = T.small, color = c.muted)
-                    GraphSwitch(d.prefs.graphMode == 1) { lines ->
-                        Store.update { it.copy(prefs = it.prefs.copy(graphMode = if (lines) 1 else 0)) }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Box(Modifier.size(10.dp).clip(CircleShape).background(c.accent.copy(alpha = 0.55f)))
-                        Text("Screen", style = T.small, color = c.muted)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Box(Modifier.size(10.dp).clip(CircleShape).background(c.moss))
-                        Text("Focused", style = T.small, color = c.muted)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Box(Modifier.size(10.dp).clip(CircleShape).background(c.sleep))
-                        Text("Sleep", style = T.small, color = c.muted)
-                    }
-                    if (frozenIdx.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Glyph(G.Snow, color = c.ice, size = 14.dp)
-                        Text("Frozen", style = T.small, color = c.ice)
-                    }
-                }
-                Spacer(Modifier.height(14.dp))
-                WeekGraph(screen, focus, sleep, labels, if (weekOffset == 0) 6 else -1, lines = d.prefs.graphMode == 1, frozen = frozenIdx)
-                Spacer(Modifier.height(10.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier.size(32.dp).clip(CircleShape).border(1.dp, c.line, CircleShape)
-                            .clickable { if (weekOffset > -52) weekOffset-- },
-                        contentAlignment = Alignment.Center,
-                    ) { Glyph(G.Back, color = c.ink, size = 18.dp) }
-                    Text(weekLabel, style = T.small, color = c.ink, modifier = Modifier.widthIn(min = 92.dp), textAlign = TextAlign.Center)
-                    Box(
-                        Modifier.size(32.dp).clip(CircleShape).border(1.dp, c.line, CircleShape)
-                            .clickable { if (weekOffset < 0) weekOffset++ },
-                        contentAlignment = Alignment.Center,
-                    ) { Glyph(G.Next, color = if (weekOffset < 0) c.ink else c.muted.copy(alpha = 0.4f), size = 18.dp) }
-                }
-                Spacer(Modifier.height(12.dp))
-                if (restoreGap.isNotEmpty()) {
-                    Text(
-                        "Streak broken by ${restoreGap.size} missed day${if (restoreGap.size == 1) "" else "s"}. " +
-                            "$restoresLeft of ${Core.RESTORES_PER_MONTH} restores left this month.",
-                        style = T.small, color = c.muted,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    if (restoresLeft >= restoreGap.size) {
-                        HButton(
-                            "Restore streak" + if (restoreGap.size > 1) " (uses ${restoreGap.size})" else "",
-                            { confirmRestore = true }, Modifier.fillMaxWidth(), Kind.Soft,
-                        )
-                    } else {
-                        Text("Not enough restores left to cover the gap. They refill next month.", style = T.small, color = c.muted)
-                    }
-                } else {
-                    Text("$restoresLeft of ${Core.RESTORES_PER_MONTH} streak restores left this month.", style = T.small, color = c.muted)
-                }
-            }
+            DashboardCard(
+                d, streak, usage?.today?.values?.sum(),
+                restoreGap = restoreGap, restoresLeft = restoresLeft,
+                onRestore = { confirmRestore = true },
+            )
             HeatmapCard(d)
             if (topToday.isNotEmpty()) HCard {
                 Text("Most used today", style = T.h, color = c.ink)
@@ -1682,43 +1685,92 @@ fun InsightsScreen(perms: PermState) {
 }
 
 /**
- * Weekly / monthly dashboard on top of Insights: period switcher (remembered),
- * summary tiles, grouped focused/screen bars with a value on every column
- * (7 days, or Mon–Sun slices of the month), comparison against the same
- * elapsed slice of the previous period, and the top tasks by focused time.
- * The rolling week graph and heatmap stay below it.
+ * The Insights dashboard — the one stats card. Calendar week (Mon–Sun) or
+ * month, switcher remembered, prev/next arrows stepping whole calendar
+ * periods (never into the future; switching Week/Month returns to the
+ * current period). Summary tiles, the single chart (screen + focused + sleep
+ * per column, bars or lines per the remembered graphMode, a value on every
+ * column; 7 days, or Mon–Sun slices of the month), comparison against the
+ * matching slice of the previous period, and the top tasks by focused time.
+ * The streak-restore row sits under the streak tile's row, only while a
+ * restorable gap exists. The heatmap stays below it.
  */
 @Composable
-private fun DashboardCard(d: Data, streak: Int, screenTodayMs: Long?) {
+private fun DashboardCard(
+    d: Data, streak: Int, screenTodayMs: Long?,
+    restoreGap: List<LocalDate>, restoresLeft: Int, onRestore: () -> Unit,
+) {
     val c = H.c
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now()
     val period = if (d.prefs.statsPeriod == 1) Core.StatsPeriod.MONTH else Core.StatsPeriod.WEEK
+    // 0 = current calendar period, -1 = the one before, and so on.
+    var periodOffset by rememberSaveable { mutableIntStateOf(0) }
+    val current = periodOffset == 0
     val screenByDay = remember(d.days, screenTodayMs) {
         val m = HashMap<LocalDate, Long>()
         d.days.forEach { (k, v) -> runCatching { LocalDate.parse(k) }.getOrNull()?.let { m[it] = v.screenMs } }
         if (screenTodayMs != null) m[today] = screenTodayMs
         m
     }
-    val s = remember(d.sessions, d.blocksByDay, screenByDay, period) {
-        Core.periodStats(d.sessions, d.blocksByDay, screenByDay, period, today, zone)
+    // Sleep counts toward the morning you wake up on, as in Data.sleepMsOn.
+    val sleepByDay = remember(d.sleeps) {
+        d.sleeps.groupBy { Instant.ofEpochMilli(it.end).atZone(zone).toLocalDate() }
+            .mapValues { (_, v) -> v.sumOf { it.ms } }
+    }
+    val s = remember(d.sessions, d.blocksByDay, screenByDay, sleepByDay, period, periodOffset) {
+        Core.periodStats(d.sessions, d.blocksByDay, screenByDay, period, today, zone, periodOffset, sleepByDay)
     }
     val month = period == Core.StatsPeriod.MONTH
     val rangeFmt = DateTimeFormatter.ofPattern("MMM d")
-    val title = if (month) today.format(DateTimeFormatter.ofPattern("MMMM yyyy"))
+    val range = if (month) s.start.format(DateTimeFormatter.ofPattern("MMMM yyyy"))
         else "${s.start.format(rangeFmt)} – ${s.end.format(rangeFmt)}"
-    val prevName = if (month) "last month" else "last week"
+    val navLabel = when {
+        periodOffset == 0 -> if (month) "This month · $range" else "This week · $range"
+        periodOffset == -1 -> if (month) "Last month · $range" else "Last week · $range"
+        else -> range
+    }
+    val prevName = when {
+        month && current -> "last month"
+        month -> "the previous month"
+        current -> "last week"
+        else -> "the previous week"
+    }
+    val byNow = if (current) " by now" else ""
+    // Frozen marks only single-day columns: a month slice aggregates other
+    // days too, so freezing the whole slice would hide their real focus.
+    val frozen = d.frozenDays()
+    val frozenIdx = s.buckets.indices
+        .filter { s.buckets[it].start == s.buckets[it].end && s.buckets[it].start in frozen }.toSet()
+    val hiIdx = if (current) s.buckets.indexOfFirst { today in it.start..it.end } else -1
 
     HCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(if (month) "Your month" else "Your week", style = T.h, color = c.ink)
-                Text(title, style = T.small, color = c.muted)
+            Text(if (month) "Your month" else "Your week", style = T.h, color = c.ink, modifier = Modifier.weight(1f))
+            GraphSwitch(d.prefs.graphMode == 1) { lines ->
+                Store.update { it.copy(prefs = it.prefs.copy(graphMode = if (lines) 1 else 0)) }
             }
         }
         Spacer(Modifier.height(12.dp))
         Segmented(listOf("Week", "Month"), d.prefs.statsPeriod.coerceIn(0, 1)) { v ->
+            periodOffset = 0
             Store.update { it.copy(prefs = it.prefs.copy(statsPeriod = v)) }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+            IconAction(
+                G.Back, if (month) "Previous month" else "Previous week",
+                { if (periodOffset > -52) periodOffset-- },
+                size = 32.dp, glyphSize = 18.dp, tint = c.ink, enabled = periodOffset > -52,
+                bg = Color.Transparent, borderColor = c.line, borderWidth = 1.dp,
+            )
+            Text(navLabel, style = T.small, color = c.ink, modifier = Modifier.widthIn(min = 150.dp), textAlign = TextAlign.Center)
+            IconAction(
+                G.Next, if (month) "Next month" else "Next week",
+                { if (periodOffset < 0) periodOffset++ },
+                size = 32.dp, glyphSize = 18.dp, tint = c.ink, enabled = periodOffset < 0,
+                bg = Color.Transparent, borderColor = c.line, borderWidth = 1.dp,
+            )
         }
         Spacer(Modifier.height(14.dp))
         // Headline: focused total + like-for-like comparison.
@@ -1727,11 +1779,12 @@ private fun DashboardCard(d: Data, streak: Int, screenTodayMs: Long?) {
         val delta = s.deltaPct
         Text(
             when {
-                delta != null && delta > 0 -> "▲ $delta% vs $prevName by now (${Core.dur(s.prevFocusedMs)})"
-                delta != null && delta < 0 -> "▼ ${-delta}% vs $prevName by now (${Core.dur(s.prevFocusedMs)})"
-                delta != null -> "Same as $prevName by now (${Core.dur(s.prevFocusedMs)})"
-                s.focusedMs > 0 -> "No focus $prevName by now to compare against."
-                else -> "No sessions yet ${if (month) "this month" else "this week"}."
+                delta != null && delta > 0 -> "▲ $delta% vs $prevName$byNow (${Core.dur(s.prevFocusedMs)})"
+                delta != null && delta < 0 -> "▼ ${-delta}% vs $prevName$byNow (${Core.dur(s.prevFocusedMs)})"
+                delta != null -> "Same as $prevName$byNow (${Core.dur(s.prevFocusedMs)})"
+                s.focusedMs > 0 -> "No focus $prevName$byNow to compare against."
+                current -> "No sessions yet ${if (month) "this month" else "this week"}."
+                else -> "No sessions ${if (month) "that month" else "that week"}."
             },
             style = T.small,
             color = when {
@@ -1741,7 +1794,8 @@ private fun DashboardCard(d: Data, streak: Int, screenTodayMs: Long?) {
             },
         )
         Spacer(Modifier.height(14.dp))
-        // Summary tiles, two per row.
+        // Summary tiles, two per row. Streak is always the current streak,
+        // whichever period is being viewed; its restore row follows its row.
         val bestFmt = DateTimeFormatter.ofPattern("EEE d MMM")
         val tiles = listOf(
             Triple("Sessions", "${s.sessions}", "${s.activeDays} active day${if (s.activeDays == 1) "" else "s"}"),
@@ -1749,11 +1803,11 @@ private fun DashboardCard(d: Data, streak: Int, screenTodayMs: Long?) {
             Triple("Best day", s.bestDay?.format(bestFmt) ?: "—", if (s.bestDay != null) Core.dur(s.bestDayMs) + " focused" else "nothing logged yet"),
             Triple("Streak", if (streak > 0) "$streak day${if (streak == 1) "" else "s"}" else "—", "current"),
             Triple("Deep", s.deepPct?.let { "$it%" } ?: "—", if (s.deepPct != null) "of rated sessions" else "rate sessions to see"),
-            Triple("Breaks", Core.dur(s.breakMs), "taken ${if (month) "this month" else "this week"}"),
+            Triple("Breaks", Core.dur(s.breakMs), "taken ${if (month) (if (current) "this month" else "that month") else (if (current) "this week" else "that week")}"),
             Triple("Resisted", "${s.resisted}x", "held the line"),
-            Triple("Active days", "${s.activeDays}", "of ${s.elapsedEnd.toEpochDay() - s.start.toEpochDay() + 1} so far"),
+            Triple("Active days", "${s.activeDays}", "of ${s.elapsedEnd.toEpochDay() - s.start.toEpochDay() + 1}${if (current) " so far" else ""}"),
         )
-        tiles.chunked(2).forEach { row ->
+        tiles.chunked(2).forEachIndexed { rowIdx, row ->
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 row.forEach { (label, value, sub) ->
                     Column(
@@ -1768,9 +1822,28 @@ private fun DashboardCard(d: Data, streak: Int, screenTodayMs: Long?) {
                 if (row.size == 1) Spacer(Modifier.weight(1f))
             }
             Spacer(Modifier.height(10.dp))
+            // Row 1 holds Best day + Streak: the restore row lives under it,
+            // and only while there is a gap a restore could actually fill.
+            if (rowIdx == 1 && restoreGap.isNotEmpty()) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Streak broken by ${restoreGap.size} missed day${if (restoreGap.size == 1) "" else "s"}. " +
+                            "$restoresLeft of ${Core.RESTORES_PER_MONTH} restores left this month." +
+                            if (restoresLeft < restoreGap.size) " Not enough to cover the gap; they refill next month." else "",
+                        style = T.small, color = c.muted, modifier = Modifier.weight(1.2f),
+                    )
+                    if (restoresLeft >= restoreGap.size) {
+                        HButton(
+                            "Restore streak" + if (restoreGap.size > 1) " (uses ${restoreGap.size})" else "",
+                            onRestore, Modifier.weight(1f), Kind.Soft,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+            }
         }
         Spacer(Modifier.height(4.dp))
-        // Grouped bars: screen (accent) beside focused (moss), values on every column.
+        // The one chart: screen, focused and sleep per column, values on all.
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box(Modifier.size(10.dp).clip(CircleShape).background(c.accent.copy(alpha = 0.55f)))
@@ -1780,9 +1853,29 @@ private fun DashboardCard(d: Data, streak: Int, screenTodayMs: Long?) {
                 Box(Modifier.size(10.dp).clip(CircleShape).background(c.moss))
                 Text("Focused", style = T.small, color = c.muted)
             }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(Modifier.size(10.dp).clip(CircleShape).background(c.sleep))
+                Text("Sleep", style = T.small, color = c.muted)
+            }
+            if (frozenIdx.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Glyph(G.Snow, color = c.ice, size = 14.dp)
+                Text("Frozen", style = T.small, color = c.ice)
+            }
         }
         Spacer(Modifier.height(10.dp))
-        StatsBars(s, today)
+        WeekGraph(
+            screenMs = s.buckets.map { it.screenMs },
+            focusMs = s.buckets.map { it.focusedMs },
+            sleepMs = s.buckets.map { it.sleepMs },
+            labels = s.buckets.map { b ->
+                if (month) {
+                    if (b.start == b.end) "${b.start.dayOfMonth}" else "${b.start.dayOfMonth}–${b.end.dayOfMonth}"
+                } else b.start.dayOfWeek.getDisplayName(DayStyle.SHORT, Locale.getDefault())
+            },
+            hi = hiIdx, lines = d.prefs.graphMode == 1, frozen = frozenIdx,
+            futureFrom = s.buckets.indexOfFirst { it.start.isAfter(today) }
+                .let { if (it < 0) s.buckets.size else it },
+        )
         Spacer(Modifier.height(16.dp))
         Text("Top tasks", style = T.h, color = c.ink)
         Spacer(Modifier.height(8.dp))
@@ -1802,76 +1895,6 @@ private fun DashboardCard(d: Data, streak: Int, screenTodayMs: Long?) {
                     }
                 }
             }
-        }
-    }
-}
-
-/** Grouped screen/focused bars for dashboard buckets; every column labelled. */
-@Composable
-private fun StatsBars(s: Core.PeriodStats, today: LocalDate) {
-    val c = H.c
-    val max = s.buckets.maxOfOrNull { maxOf(it.focusedMs, it.screenMs) }?.toFloat()?.coerceAtLeast(1f) ?: 1f
-    fun compact(ms: Long): String {
-        val mins = (ms / 60_000).toInt()
-        return when {
-            mins >= 60 -> "${mins / 60}h%02d".format(mins % 60)
-            ms > 0 && mins == 0 -> "<1m"
-            else -> "${mins}m"
-        }
-    }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        s.buckets.forEach { b ->
-            val future = b.start.isAfter(today)
-            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(compact(b.screenMs), style = T.label, color = if (future) c.muted.copy(alpha = 0.4f) else c.accent, maxLines = 1)
-                Text(compact(b.focusedMs), style = T.label, color = if (future) c.muted.copy(alpha = 0.4f) else c.moss, maxLines = 1)
-            }
-        }
-    }
-    Spacer(Modifier.height(4.dp))
-    Box(Modifier.fillMaxWidth().height(110.dp)) {
-        Canvas(Modifier.fillMaxSize()) {
-            for (g in 0..4) {
-                val gy = size.height * g / 4f
-                drawLine(c.line, Offset(0f, gy), Offset(size.width, gy), strokeWidth = 1.2f)
-            }
-        }
-        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            s.buckets.forEach { b ->
-                val future = b.start.isAfter(today)
-                Row(
-                    Modifier.weight(1f).fillMaxHeight(),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom,
-                ) {
-                    Box(
-                        Modifier.weight(1f)
-                            .fillMaxHeight((b.screenMs / max).coerceIn(0.02f, 1f))
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(c.accent.copy(alpha = if (future || b.screenMs == 0L) 0.18f else 0.55f)),
-                    )
-                    Box(
-                        Modifier.weight(1f)
-                            .fillMaxHeight((b.focusedMs / max).coerceIn(0.02f, 1f))
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(c.moss.copy(alpha = if (future || b.focusedMs == 0L) 0.18f else 0.9f)),
-                    )
-                }
-            }
-        }
-    }
-    Spacer(Modifier.height(6.dp))
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        s.buckets.forEach { b ->
-            val label = if (s.period == Core.StatsPeriod.WEEK)
-                b.start.dayOfWeek.getDisplayName(DayStyle.SHORT, Locale.getDefault())
-            else if (b.start == b.end) "${b.start.dayOfMonth}"
-            else "${b.start.dayOfMonth}–${b.end.dayOfMonth}"
-            val isToday = today in b.start..b.end
-            Text(
-                label, style = T.label, textAlign = TextAlign.Center, maxLines = 1,
-                color = if (isToday) c.ink else c.muted,
-                modifier = Modifier.weight(1f),
-            )
         }
     }
 }
@@ -1980,11 +2003,25 @@ private fun doneLabel(kind: String, url: String): String = when (savedBucket(kin
     else -> "Done"
 }
 
+/**
+ * The Read tab: Today's Picks on top, then Saved / Done / History below in
+ * one scroll. Picks shown here land in History, same as when they lived in Tasks.
+ */
 @Composable
-fun SavedScreen(onBack: () -> Unit) {
+fun ReadScreen() {
     val c = H.c
     val ctx = LocalContext.current
     val d by Store.data.collectAsState()
+    var picksRefresh by remember { mutableIntStateOf(Daily.refreshCount(ctx)) }
+    val picks = Daily.recs(ctx, picksRefresh)
+    // Every pick shown lands in History (deduped by URL, first-shown kept).
+    LaunchedEffect(picks.map { it.url }) {
+        val now = System.currentTimeMillis()
+        Store.update { st ->
+            st.copy(pickHistory = st.pickHistory.withShown(
+                picks.map { PickHistoryItem(it.kind, it.title, it.why, it.url, now) }))
+        }
+    }
     // Three lists only: Saved (not consumed yet), Done (consumed, with an
     // optional Liked/Loved mark), History (every pick ever shown).
     // One filter menu within whichever list is open; Done also filters by status.
@@ -2044,111 +2081,128 @@ fun SavedScreen(onBack: () -> Unit) {
         Toast.LENGTH_SHORT,
     ).show()
     Column(Modifier.fillMaxSize()) {
-        Header("Saved", "Saved, done, and every pick you've seen.", back = onBack)
-        if (d.saved.isNotEmpty() || d.pickHistory.isNotEmpty()) {
-            Box(Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
-                Segmented(
-                    listOf(
-                        "Saved \u00b7 $savedCount",
-                        "Done \u00b7 $doneCount",
-                        "History \u00b7 ${d.pickHistory.size}",
-                    ),
-                    selected = tabs.indexOf(list).coerceAtLeast(0),
-                ) { i -> list = tabs[i] }
-            }
-            // No filter over an empty list \u2014 the empty state says it all.
-            // One menu instead of chip rows: Status (Done only) + Kind.
-            if (!listEmpty) {
-                var menuOpen by remember { mutableStateOf(false) }
-                val markLabel = when (markFilter) {
-                    "read" -> "Read"; SavedMark.LIKED -> "Liked"; SavedMark.LOVED -> "Loved"; else -> null
+        Header("Read", "Today's picks, saved, done, and every pick you've seen.")
+        LazyColumn(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item(key = "daily_head") {
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (c.style == 7) "> today's picks" else c.cased("TODAY'S PICKS"), style = c.labelStyle, color = c.muted, modifier = Modifier.weight(1f))
+                    IconAction(G.Refresh, "Refresh picks", { picksRefresh = Daily.bumpRefresh(ctx) })
                 }
-                val activeParts = listOfNotNull(
-                    if (isDone) markLabel else null,
-                    if (selected != SavedBucket.All) selected.label else null,
-                )
-                val shownCount = if (isHistory) shownHistory.size else shown.size
-                Box(Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
-                    Row(
-                        Modifier.clip(c.pillShape)
-                            .background(if (activeParts.isEmpty()) Color.Transparent else c.accentSoft)
-                            .border(c.borderW, if (c.wild || c.sharp) c.ink
-                                else if (activeParts.isEmpty()) c.line else c.accent, c.pillShape)
-                            .clickable { menuOpen = true }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Glyph(G.Sliders, color = if (activeParts.isEmpty()) c.ink else c.accent, size = 16.dp)
-                        Text(
-                            c.cased(if (activeParts.isEmpty()) "All" else activeParts.joinToString(" \u00b7 ")),
-                            style = c.labelStyle.copy(fontSize = T.small.fontSize),
-                            color = if (activeParts.isEmpty()) c.ink else c.accent,
-                            maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
-                        )
-                        Text("\u00b7 $shownCount", style = T.small, color = c.muted, maxLines = 1)
+            }
+            items(picks, key = { "pick_" + it.kind }) { r ->
+                val isSaved = d.saved.any { it.url == r.url }
+                PickCard(r.kind, r.title, r.why, r.url, isSaved) {
+                    Store.update { s ->
+                        if (isSaved) s.copy(saved = s.saved.filterNot { it.url == r.url })
+                        else s.copy(saved = listOf(SavedItem(r.kind, r.title, r.why, r.url, System.currentTimeMillis())) + s.saved)
                     }
-                    DropdownMenu(
-                        expanded = menuOpen,
-                        onDismissRequest = { menuOpen = false },
-                        containerColor = c.surface,
-                        tonalElevation = 0.dp,
-                        shadowElevation = 6.dp,
-                    ) {
-                        // Stays open while picking, so Status + Kind can both
-                        // be set in one visit; tap outside to dismiss.
-                        if (isDone) {
-                            Text("STATUS", style = T.label, color = c.muted,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-                            listOf(
-                                SavedMark.NONE to "All",
-                                "read" to "Read",
-                                SavedMark.LIKED to "Liked",
-                                SavedMark.LOVED to "Loved",
-                            ).forEach { (value, label) ->
-                                val n = markCounts[value] ?: 0
-                                if (value == SavedMark.NONE || n > 0 || markFilter == value)
-                                    DropdownMenuItem(
-                                        text = { Text(label, style = T.body, color = c.ink) },
-                                        onClick = { markFilter = value },
-                                        leadingIcon = {
-                                            if (markFilter == value)
-                                                Glyph(G.Check, color = c.accent, size = 18.dp, weight = 2.4f)
-                                            else Spacer(Modifier.width(18.dp))
-                                        },
-                                        trailingIcon = { Text("$n", style = T.small, color = c.muted) },
-                                    )
-                            }
-                            HorizontalDivider(color = c.line, modifier = Modifier.padding(vertical = 4.dp))
-                        }
-                        // Header only when Status sits above it; alone it says nothing.
-                        if (isDone) Text("KIND", style = T.label, color = c.muted,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-                        buckets.forEach { b ->
-                            DropdownMenuItem(
-                                text = { Text(b.label, style = T.body, color = c.ink) },
-                                onClick = { filter = b.name },
-                                leadingIcon = {
-                                    if (selected == b)
-                                        Glyph(G.Check, color = c.accent, size = 18.dp, weight = 2.4f)
-                                    else Spacer(Modifier.width(18.dp))
-                                },
-                                trailingIcon = { Text("${counts[b] ?: 0}", style = T.small, color = c.muted) },
+                }
+            }
+            item(key = "saved_tabs") {
+                Column(Modifier.padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Segmented(
+                        listOf(
+                            "Saved \u00b7 $savedCount",
+                            "Done \u00b7 $doneCount",
+                            "History \u00b7 ${d.pickHistory.size}",
+                        ),
+                        selected = tabs.indexOf(list).coerceAtLeast(0),
+                    ) { i -> list = tabs[i] }
+                // No filter over an empty list \u2014 the empty state says it all.
+                // One menu instead of chip rows: Status (Done only) + Kind.
+                if (!listEmpty) {
+                    var menuOpen by remember { mutableStateOf(false) }
+                    val markLabel = when (markFilter) {
+                        "read" -> "Read"; SavedMark.LIKED -> "Liked"; SavedMark.LOVED -> "Loved"; else -> null
+                    }
+                    val activeParts = listOfNotNull(
+                        if (isDone) markLabel else null,
+                        if (selected != SavedBucket.All) selected.label else null,
+                    )
+                    val shownCount = if (isHistory) shownHistory.size else shown.size
+                    Box {
+                        Row(
+                            Modifier.clip(c.pillShape)
+                                .background(if (activeParts.isEmpty()) Color.Transparent else c.accentSoft)
+                                .border(c.borderW, if (c.wild || c.sharp) c.ink
+                                    else if (activeParts.isEmpty()) c.line else c.accent, c.pillShape)
+                                .clickable { menuOpen = true }
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Glyph(G.Sliders, color = if (activeParts.isEmpty()) c.ink else c.accent, size = 16.dp)
+                            Text(
+                                c.cased(if (activeParts.isEmpty()) "All" else activeParts.joinToString(" \u00b7 ")),
+                                style = c.labelStyle.copy(fontSize = T.small.fontSize),
+                                color = if (activeParts.isEmpty()) c.ink else c.accent,
+                                maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
                             )
+                            Text("\u00b7 $shownCount", style = T.small, color = c.muted, maxLines = 1)
+                        }
+                        DropdownMenu(
+                            expanded = menuOpen,
+                            onDismissRequest = { menuOpen = false },
+                            containerColor = c.surface,
+                            tonalElevation = 0.dp,
+                            shadowElevation = 6.dp,
+                        ) {
+                            // Stays open while picking, so Status + Kind can both
+                            // be set in one visit; tap outside to dismiss.
+                            if (isDone) {
+                                Text("STATUS", style = T.label, color = c.muted,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                                listOf(
+                                    SavedMark.NONE to "All",
+                                    "read" to "Read",
+                                    SavedMark.LIKED to "Liked",
+                                    SavedMark.LOVED to "Loved",
+                                ).forEach { (value, label) ->
+                                    val n = markCounts[value] ?: 0
+                                    if (value == SavedMark.NONE || n > 0 || markFilter == value)
+                                        DropdownMenuItem(
+                                            text = { Text(label, style = T.body, color = c.ink) },
+                                            onClick = { markFilter = value },
+                                            leadingIcon = {
+                                                if (markFilter == value)
+                                                    Glyph(G.Check, color = c.accent, size = 18.dp, weight = 2.4f)
+                                                else Spacer(Modifier.width(18.dp))
+                                            },
+                                            trailingIcon = { Text("$n", style = T.small, color = c.muted) },
+                                        )
+                                }
+                                HorizontalDivider(color = c.line, modifier = Modifier.padding(vertical = 4.dp))
+                            }
+                            // Header only when Status sits above it; alone it says nothing.
+                            if (isDone) Text("KIND", style = T.label, color = c.muted,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                            buckets.forEach { b ->
+                                DropdownMenuItem(
+                                    text = { Text(b.label, style = T.body, color = c.ink) },
+                                    onClick = { filter = b.name },
+                                    leadingIcon = {
+                                        if (selected == b)
+                                            Glyph(G.Check, color = c.accent, size = 18.dp, weight = 2.4f)
+                                        else Spacer(Modifier.width(18.dp))
+                                    },
+                                    trailingIcon = { Text("${counts[b] ?: 0}", style = T.small, color = c.muted) },
+                                )
+                            }
                         }
                     }
                 }
-            }
-        }
-        if (d.saved.isEmpty() && d.pickHistory.isEmpty()) {
-            Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                }
+                }
+            if (d.saved.isEmpty() && d.pickHistory.isEmpty()) item(key = "saved_empty_all") {
+                Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Glyph(G.Bookmark, color = c.muted, size = 40.dp)
                 Spacer(Modifier.height(12.dp))
                 Text("Nothing saved yet", style = T.title, color = c.ink)
                 Text("Tap the bookmark on any pick and it lives here.", style = T.body, color = c.muted, textAlign = TextAlign.Center)
             }
-        } else if (listEmpty) {
-            Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            }
+            else if (listEmpty) item(key = "saved_empty_list") {
+                Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Glyph(
                     when (list) { "done" -> G.Check; "history" -> G.Bookmark; else -> G.Bookmark },
                     color = c.muted, size = 40.dp,
@@ -2164,8 +2218,9 @@ fun SavedScreen(onBack: () -> Unit) {
                     style = T.body, color = c.muted, textAlign = TextAlign.Center,
                 )
             }
-        } else if (shownEmpty) {
-            Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            }
+            else if (shownEmpty) item(key = "saved_empty_filter") {
+                Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Glyph(G.Bookmark, color = c.muted, size = 40.dp)
                 Spacer(Modifier.height(12.dp))
                 Text(
@@ -2178,8 +2233,7 @@ fun SavedScreen(onBack: () -> Unit) {
                 )
                 Text("Try another filter.", style = T.body, color = c.muted, textAlign = TextAlign.Center)
             }
-        }
-        LazyColumn(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            }
             if (isHistory) {
                 items(shownHistory, key = { "hist_" + it.url }) { r ->
                     val existing = d.saved.firstOrNull { it.url == r.url }
@@ -2490,52 +2544,192 @@ private fun exportRoutinesFile(ctx: Context) {
 }
 
 @Composable
-fun SettingsScreen(perms: PermState, fix: Fixes, onBack: () -> Unit, onExport: () -> Unit, onImport: () -> Unit) {
+private fun MenuRow(title: String, sub: String, onClick: () -> Unit) {
+    val c = H.c
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+            .clickable(onClickLabel = title) { onClick() }
+            .padding(vertical = 12.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = T.h, color = c.ink)
+            Text(sub, style = T.small, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Text("\u203a", style = T.title, color = c.muted)
+    }
+}
+
+@Composable
+private fun ToneRow(title: String, currentId: String, onPick: (Tone) -> Unit) {
+    val c = H.c
+    var open by remember { mutableStateOf(false) }
+    val current = Notifier.tones.firstOrNull { it.id == currentId }
+    Box {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                .clickable(onClickLabel = title) { open = true }
+                .padding(vertical = 12.dp, horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(title, style = T.body, color = c.ink, modifier = Modifier.weight(1f))
+            Text(current?.label ?: currentId, style = T.body, color = c.accent)
+            Spacer(Modifier.width(6.dp))
+            Glyph(G.ChevronDown, color = c.muted, size = 18.dp)
+        }
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            containerColor = c.surface,
+            tonalElevation = 0.dp,
+            shadowElevation = 6.dp,
+        ) {
+            Notifier.tones.forEach { t ->
+                DropdownMenuItem(
+                    text = { Text(t.label, style = T.body, color = c.ink) },
+                    onClick = { open = false; onPick(t) },
+                    leadingIcon = {
+                        if (t.id == currentId) Glyph(G.Check, color = c.accent, size = 18.dp, weight = 2.4f)
+                        else Spacer(Modifier.width(18.dp))
+                    },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Settings as a grouped menu: Blocked apps plus Appearance / Sounds /
+ * Defaults / Import & export / Permissions, each opening its own sub-page
+ * (internal state, Header back + system back return to the menu).
+ * Routine import/export deliberately stays ONLY in the Tasks Routines
+ * header overflow, where it was asked for beside Routines; it is not
+ * duplicated here. Import & export therefore holds the backup (Your data)
+ * and Suggestions (file import + watched folder) in one screen. The shared
+ * JSON sniff still accepts a routines file picked there, as before.
+ */
+@Composable
+fun SettingsScreen(perms: PermState, fix: Fixes, onBack: () -> Unit, onExport: () -> Unit, onImport: () -> Unit, openApps: () -> Unit) {
     val c = H.c
     val ctx = LocalContext.current
     val d by Store.data.collectAsState()
     val p = d.prefs
     var confirmImport by remember { mutableStateOf(false) }
+    var page by rememberSaveable { mutableStateOf<String?>(null) }
     fun set(f: (Prefs) -> Prefs) = Store.update { it.copy(prefs = f(it.prefs)) }
+    // No buildConfig feature in the build, so read the real versionName.
+    val versionName = remember {
+        runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull()
+    }
+    // Launchers live at the top so they stay registered whichever sub-page is open.
+    val sugLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            val text = runCatching {
+                ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
+            }.getOrNull()
+            Toast.makeText(ctx, importJsonFile(ctx, text), Toast.LENGTH_LONG).show()
+        }
+    }
+    var folderTick by remember { mutableIntStateOf(0) }
+    val folderName = remember(folderTick) { Folder.folderName(ctx) }
+    val treeLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            Folder.grant(ctx, uri)
+            folderTick++
+            Thread { runCatching { Folder.sync(ctx) } }.start()
+            Toast.makeText(ctx, "Watching that folder for suggestions", Toast.LENGTH_LONG).show()
+        }
+    }
+    androidx.activity.compose.BackHandler(enabled = page != null) { page = null }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Header("Settings", back = onBack)
-        Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            HCard {
-                Text("Appearance", style = T.h, color = c.ink)
-                Spacer(Modifier.height(12.dp))
-                Text("Mode", style = T.small, color = c.muted)
-                Spacer(Modifier.height(6.dp))
-                Segmented(listOf("System", "Light", "Dark"), p.theme) { v -> set { it.copy(theme = v) } }
-                Spacer(Modifier.height(14.dp))
-                Text("Style", style = T.small, color = c.muted)
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    STYLE_NAMES.forEachIndexed { i, name ->
-                        val on = p.style == i
-                        Column(
-                            Modifier.width(92.dp).clickable { set { it.copy(style = i) } },
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Box(
-                                Modifier.width(92.dp).aspectRatio(3f / 4f)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .border(if (on) 2.5.dp else 1.dp, if (on) c.accent else c.line, RoundedCornerShape(16.dp)),
-                            ) {
-                                StylePreview(i, c.dark)
-                                if (on) Box(
-                                    Modifier.align(Alignment.TopEnd).padding(6.dp).size(20.dp)
-                                        .clip(CircleShape).background(c.accent),
-                                    contentAlignment = Alignment.Center,
-                                ) { Glyph(G.Check, color = c.onAccent, size = 13.dp, weight = 2.6f) }
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            Text(name, style = c.labelStyle, color = if (on) c.ink else c.muted, maxLines = 1)
-                        }
+        when (page) {
+            null -> {
+                Header("Settings", back = onBack)
+                Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    HCard {
+                        // Apps has no tab; this row (and Today's setup) is how you reach it.
+                        MenuRow(
+                            "Blocked apps",
+                            when {
+                                d.blocked.isEmpty() -> "None chosen yet"
+                                d.blocked.size == 1 -> "1 app blocked"
+                                else -> "${d.blocked.size} apps blocked"
+                            },
+                        ) { openApps() }
+                        HorizontalDivider(color = c.line)
+                        MenuRow(
+                            "Appearance",
+                            "${listOf("System", "Light", "Dark").getOrElse(p.theme) { "System" }} \u00b7 " +
+                                "${STYLE_NAMES.getOrElse(p.style) { STYLE_NAMES[0] }} \u00b7 " +
+                                "${ICON_NAMES.getOrElse(p.icon) { ICON_NAMES[0] }} icon",
+                        ) { page = "appearance" }
+                        HorizontalDivider(color = c.line)
+                        MenuRow(
+                            "Sounds",
+                            "Focus ${Notifier.tones.firstOrNull { it.id == p.focusTone }?.label ?: p.focusTone} \u00b7 " +
+                                "Break ${Notifier.tones.firstOrNull { it.id == p.breakTone }?.label ?: p.breakTone}",
+                        ) { page = "sounds" }
+                        HorizontalDivider(color = c.line)
+                        MenuRow("Defaults", "${p.defaultFocus} min focus \u00b7 ${p.defaultBreak} min break") { page = "defaults" }
+                        HorizontalDivider(color = c.line)
+                        MenuRow("Import & export", "Backup and suggestions, on this phone only") { page = "data" }
+                        HorizontalDivider(color = c.line)
+                        val missing = listOf(perms.overlay, perms.usage, perms.notif).count { !it }
+                        MenuRow(
+                            "Permissions",
+                            if (missing == 0) "All set" else "$missing to fix",
+                        ) { page = "permissions" }
                     }
+                    Text(
+                        "Hush ${versionName ?: ""}  -  local only. Accounts can be added later without losing what's here.",
+                        style = T.small, color = c.muted,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), textAlign = TextAlign.Center,
+                    )
+                }
+            }
+            "appearance" -> {
+                Header("Appearance", back = { page = null })
+                Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    HCard {
+                        Text("Appearance", style = T.h, color = c.ink)
+                        Spacer(Modifier.height(12.dp))
+                        Text("Mode", style = T.small, color = c.muted)
+                        Spacer(Modifier.height(6.dp))
+                        Segmented(listOf("System", "Light", "Dark"), p.theme) { v -> set { it.copy(theme = v) } }
+                        Spacer(Modifier.height(14.dp))
+                        Text("Style", style = T.small, color = c.muted)
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            STYLE_NAMES.forEachIndexed { i, name ->
+                                val on = p.style == i
+                                Column(
+                                    Modifier.width(92.dp).clickable(onClickLabel = "$name style") { set { it.copy(style = i) } },
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Box(
+                                        Modifier.width(92.dp).aspectRatio(3f / 4f)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .border(if (on) 2.5.dp else 1.dp, if (on) c.accent else c.line, RoundedCornerShape(16.dp)),
+                                    ) {
+                                        StylePreview(i, c.dark)
+                                        if (on) Box(
+                                            Modifier.align(Alignment.TopEnd).padding(6.dp).size(20.dp)
+                                                .clip(CircleShape).background(c.accent),
+                                            contentAlignment = Alignment.Center,
+                                        ) { Glyph(G.Check, color = c.onAccent, size = 13.dp, weight = 2.6f) }
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(name, style = c.labelStyle, color = if (on) c.ink else c.muted, maxLines = 1)
+                                }
+                            }
                 }
             }
             HCard {
@@ -2551,7 +2745,7 @@ fun SettingsScreen(perms: PermState, fix: Fixes, onBack: () -> Unit, onExport: (
                         Box(
                             Modifier.width(76.dp).clip(RoundedCornerShape(18.dp)).background(c.surface)
                                 .border(if (on) 2.5.dp else 1.dp, if (on) c.accent else c.line, RoundedCornerShape(18.dp))
-                                .clickable {
+                                .clickable(onClickLabel = "$name icon") {
                                     set { it.copy(icon = i) }
                                     switchIcon(ctx, i)
                                     Toast.makeText(ctx, "Icon set to $name", Toast.LENGTH_SHORT).show()
@@ -2572,57 +2766,43 @@ fun SettingsScreen(perms: PermState, fix: Fixes, onBack: () -> Unit, onExport: (
                     }
                 }
             }
-            HCard {
-                Text("Alert tones", style = T.h, color = c.ink)
-                Spacer(Modifier.height(12.dp))
-                Text("Focus complete", style = T.small, color = c.muted)
-                Spacer(Modifier.height(6.dp))
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Notifier.tones.forEach { t -> Chip(t.label, p.focusTone == t.id) { set { it.copy(focusTone = t.id) }; Notifier.preview(ctx, t) } }
-                }
-                Spacer(Modifier.height(14.dp))
-                Text("Break over", style = T.small, color = c.muted)
-                Spacer(Modifier.height(6.dp))
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Notifier.tones.forEach { t -> Chip(t.label, p.breakTone == t.id) { set { it.copy(breakTone = t.id) }; Notifier.preview(ctx, t) } }
                 }
             }
-            HCard {
-                Text("Defaults", style = T.h, color = c.ink)
-                Spacer(Modifier.height(12.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) { Text("Focus", Modifier.weight(1f), style = T.body); Stepper(p.defaultFocus, "min", { v -> set { it.copy(defaultFocus = v) } }, 1, 480) }
-                Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) { Text("Break", Modifier.weight(1f), style = T.body); Stepper(p.defaultBreak, "min", { v -> set { it.copy(defaultBreak = v) } }, 0, 180) }
-            }
-            HCard {
-                Text("Your data", style = T.h, color = c.ink)
-                Text("Everything lives on this phone. Export a backup any time; import restores it.", style = T.small, color = c.muted)
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    HButton("Export", onExport, Modifier.weight(1f), Kind.Soft)
-                    HButton("Import", { confirmImport = true }, Modifier.weight(1f), Kind.Ghost)
-                }
-            }
-            HCard {
-                Text("Routines", style = T.h, color = c.ink)
-                Text(
-                    "Import a routines file to add its tasks and routines (same-named tasks and routines are updated, not duplicated). You can also share a routines file straight into Hush.",
-                    style = T.small, color = c.muted,
-                )
-                Spacer(Modifier.height(12.dp))
-                val routineLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-                    androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
-                ) { uri ->
-                    if (uri != null) {
-                        val text = runCatching {
-                            ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
-                        }.getOrNull()
-                        Toast.makeText(ctx, importJsonFile(ctx, text), Toast.LENGTH_LONG).show()
+            "sounds" -> {
+                Header("Sounds", back = { page = null })
+                Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    HCard {
+                        Text("Alert tones", style = T.h, color = c.ink)
+                        Text("Tap a tone to change it; picking one plays it.", style = T.small, color = c.muted)
+                        Spacer(Modifier.height(6.dp))
+                        ToneRow("Focus complete", p.focusTone) { t -> set { it.copy(focusTone = t.id) }; Notifier.preview(ctx, t) }
+                        HorizontalDivider(color = c.line)
+                        ToneRow("Break over", p.breakTone) { t -> set { it.copy(breakTone = t.id) }; Notifier.preview(ctx, t) }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    HButton("Import routines", { routineLauncher.launch(arrayOf("*/*")) }, Modifier.weight(1f), Kind.Soft)
-                    HButton("Export routines", { exportRoutinesFile(ctx) }, Modifier.weight(1f), Kind.Ghost)
+            }
+            "defaults" -> {
+                Header("Defaults", back = { page = null })
+                Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    HCard {
+                        Text("Defaults", style = T.h, color = c.ink)
+                        Spacer(Modifier.height(12.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) { Text("Focus", Modifier.weight(1f), style = T.body); Stepper(p.defaultFocus, "min", { v -> set { it.copy(defaultFocus = v) } }, 1, 480) }
+                        Spacer(Modifier.height(10.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) { Text("Break", Modifier.weight(1f), style = T.body); Stepper(p.defaultBreak, "min", { v -> set { it.copy(defaultBreak = v) } }, 0, 180) }
+                }
+                }
+            }
+            "data" -> {
+                Header("Import & export", back = { page = null })
+                Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    HCard {
+                        Text("Your data", style = T.h, color = c.ink)
+                        Text("Everything lives on this phone. Export a backup any time; import restores it.", style = T.small, color = c.muted)
+                        Spacer(Modifier.height(12.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            HButton("Export", onExport, Modifier.weight(1f), Kind.Soft)
+                            HButton("Import", { confirmImport = true }, Modifier.weight(1f), Kind.Ghost)
                 }
             }
             HCard {
@@ -2636,30 +2816,8 @@ fun SettingsScreen(perms: PermState, fix: Fixes, onBack: () -> Unit, onExport: (
                     style = T.small, color = c.muted,
                 )
                 Spacer(Modifier.height(12.dp))
-                val sugLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-                    androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
-                ) { uri ->
-                    if (uri != null) {
-                        val text = runCatching {
-                            ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
-                        }.getOrNull()
-                        Toast.makeText(ctx, importJsonFile(ctx, text), Toast.LENGTH_LONG).show()
-                    }
-                }
                 HButton("Import suggestions file", { sugLauncher.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth(), Kind.Soft)
                 Spacer(Modifier.height(10.dp))
-                var folderTick by remember { mutableIntStateOf(0) }
-                val folderName = remember(folderTick) { Folder.folderName(ctx) }
-                val treeLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-                    androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree(),
-                ) { uri ->
-                    if (uri != null) {
-                        Folder.grant(ctx, uri)
-                        folderTick++
-                        Thread { runCatching { Folder.sync(ctx) } }.start()
-                        Toast.makeText(ctx, "Watching that folder for suggestions", Toast.LENGTH_LONG).show()
-                    }
-                }
                 Text(
                     if (folderName != null) "Watching folder: $folderName. Drop suggestions.json in there and Hush picks it up on open."
                     else "Or grant your Hush folder once (create Download/Hush in the picker) and Hush auto-updates from suggestions.json dropped in there.",
@@ -2671,12 +2829,16 @@ fun SettingsScreen(perms: PermState, fix: Fixes, onBack: () -> Unit, onExport: (
                     { treeLauncher.launch(null) }, Modifier.fillMaxWidth(), Kind.Ghost,
                 )
             }
-            SetupCard(perms, fix, everything = true)
-            Text(
-                "Hush 0.1  -  local only. Accounts can be added later without losing what's here.",
-                style = T.small, color = c.muted, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), textAlign = TextAlign.Center,
-            )
+                }
+            }
+            else -> {
+                Header("Permissions", back = { page = null })
+                Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    SetupCard(perms, fix, everything = true)
+                }
+            }
         }
+        Spacer(Modifier.height(20.dp))
     }
 
     if (confirmImport) AlertDialog(
