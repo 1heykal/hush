@@ -12,8 +12,8 @@ android {
         applicationId = "dev.heykal.hush"
         minSdk = 26
         targetSdk = 35
-        versionCode = 65
-        versionName = "0.5.59"
+        versionCode = 66
+        versionName = "0.5.60"
     }
 
     buildTypes {

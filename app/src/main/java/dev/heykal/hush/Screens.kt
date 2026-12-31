@@ -177,9 +177,9 @@ fun TodayScreen(perms: PermState, fix: Fixes, goTab: (Int) -> Unit, openSettings
                             },
                             style = T.body, color = c.muted, modifier = Modifier.weight(1f),
                         )
-                        Chip("Customize apps \u203a", false, onClick = openApps)
+                        Chip("Customize apps \u203a", false, compact = true, onClick = openApps)
                     }
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(10.dp))
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Chip("Quick", sel == null) { sel = null; saveDraft() }
                         d.tasks.forEach { t -> Chip(t.title, sel == t.id) {
@@ -1733,19 +1733,19 @@ private fun DashboardCard(
             periodOffset = 0
             Store.update { it.copy(prefs = it.prefs.copy(statsPeriod = v)) }
         }
-        Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             IconAction(
                 G.Back, if (month) "Previous month" else "Previous week",
                 { if (periodOffset > -52) periodOffset-- },
-                size = 32.dp, glyphSize = 18.dp, tint = c.ink, enabled = periodOffset > -52,
+                size = 36.dp, glyphSize = 18.dp, tint = c.ink, enabled = periodOffset > -52,
                 bg = Color.Transparent, borderColor = c.line, borderWidth = 1.dp,
             )
-            Text(navLabel, style = T.small, color = c.ink, modifier = Modifier.widthIn(min = 150.dp), textAlign = TextAlign.Center)
+            Text(navLabel, style = T.small, color = c.ink, modifier = Modifier.weight(1f), textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
             IconAction(
                 G.Next, if (month) "Next month" else "Next week",
                 { if (periodOffset < 0) periodOffset++ },
-                size = 32.dp, glyphSize = 18.dp, tint = c.ink, enabled = periodOffset < 0,
+                size = 36.dp, glyphSize = 18.dp, tint = c.ink, enabled = periodOffset < 0,
                 bg = Color.Transparent, borderColor = c.line, borderWidth = 1.dp,
             )
         }
@@ -1838,8 +1838,10 @@ private fun DashboardCard(
                 row.forEach { (label, value, sub) ->
                     Column(Modifier.weight(1f)) {
                         Text(label.uppercase(), style = T.label, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(2.dp))
                         // Best Day date at 18sp so "Mon 28 Dec" fits whole.
                         Text(value, style = if (label == "Best day") T.h else T.title, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.height(2.dp))
                         Text(sub, style = T.small, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
@@ -1848,6 +1850,7 @@ private fun DashboardCard(
             // Row 1 holds Best day + Streak: the restore row lives under it,
             // and only while there is a gap a restore could actually fill.
             if (rowIdx == 1 && restoreGap.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         "Streak broken by ${restoreGap.size} missed day${if (restoreGap.size == 1) "" else "s"}. " +
@@ -2078,36 +2081,38 @@ fun ReadScreen() {
         Toast.LENGTH_SHORT,
     ).show()
     Column(Modifier.fillMaxSize()) {
-        Header("Read", "Today's picks, saved, done, and every pick you've seen.")
-        LazyColumn(state = lazyState, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (!showSaved) item(key = "daily_head") {
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (c.style == 7) "> today's picks" else c.cased("TODAY'S PICKS"), style = c.labelStyle, color = c.muted, modifier = Modifier.weight(1f))
-                    Box {
-                        IconAction(
-                            G.Bookmark,
-                            if (savedCount > 0) "Saved \u00b7 $savedCount" else "Saved",
-                            {
-                                showSaved = true
-                            },
-                            active = showSaved,
+        if (!showSaved) {
+            Header("Read", "Three picks for today.") {
+                Box {
+                    IconAction(
+                        G.Bookmark,
+                        if (savedCount > 0) "Saved \u00b7 $savedCount" else "Saved",
+                        { showSaved = true },
+                        size = 44.dp, glyphSize = 22.dp, tint = c.ink,
+                        bg = if (c.wild || c.sharp) c.surface else Color.Transparent,
+                    )
+                    if (savedCount > 0) Box(
+                        Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-4).dp)
+                            .clip(CircleShape).background(c.accent)
+                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            if (savedCount > 99) "99+" else "$savedCount",
+                            style = T.label.copy(fontWeight = FontWeight.Bold),
+                            color = c.onAccent, maxLines = 1,
                         )
-                        if (savedCount > 0) Box(
-                            Modifier.align(Alignment.TopEnd).offset(x = 4.dp, y = (-4).dp)
-                                .clip(CircleShape).background(c.accent)
-                                .padding(horizontal = 5.dp, vertical = 1.dp),
-                        ) {
-                            Text(
-                                if (savedCount > 99) "99+" else "$savedCount",
-                                style = T.label.copy(fontWeight = FontWeight.Bold),
-                                color = c.onAccent, maxLines = 1,
-                            )
-                        }
                     }
-                    Spacer(Modifier.width(8.dp))
-                    IconAction(G.Refresh, "Refresh picks", { picksRefresh = Daily.bumpRefresh(ctx) })
                 }
+                IconAction(
+                    G.Refresh, "Refresh picks", { picksRefresh = Daily.bumpRefresh(ctx) },
+                    size = 44.dp, glyphSize = 22.dp, tint = c.ink,
+                    bg = if (c.wild || c.sharp) c.surface else Color.Transparent,
+                )
             }
+        } else {
+            Header("Saved", "Saved, done, and every pick you've seen.", back = { showSaved = false })
+        }
+        LazyColumn(state = lazyState, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (!showSaved) items(picks, key = { "pick_" + it.kind }) { r ->
                 val isSaved = d.saved.any { it.url == r.url }
                 PickCard(r.kind, r.title, r.why, r.url, isSaved) {
@@ -2118,13 +2123,7 @@ fun ReadScreen() {
                 }
             }
             if (showSaved) item(key = "saved_tabs") {
-                Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (c.style == 7) "> saved" else c.cased("SAVED"), style = c.labelStyle, color = c.muted, modifier = Modifier.weight(1f))
-                        IconAction(G.Bookmark, "Back to today's picks", { showSaved = false }, active = true)
-                        Spacer(Modifier.width(8.dp))
-                        IconAction(G.Refresh, "Refresh picks", { picksRefresh = Daily.bumpRefresh(ctx) })
-                    }
+                Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Segmented(
                         listOf(
                             "Saved \u00b7 $savedCount",
