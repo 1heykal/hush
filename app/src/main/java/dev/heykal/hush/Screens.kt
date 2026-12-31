@@ -1987,10 +1987,11 @@ fun SavedScreen(onBack: () -> Unit) {
     val d by Store.data.collectAsState()
     // Three lists only: Saved (not consumed yet), Done (consumed, with an
     // optional Liked/Loved mark), History (every pick ever shown).
-    // Kind chips filter within whichever list is open; Done also filters by mark.
+    // One filter menu within whichever list is open; Done also filters by status.
     var list by rememberSaveable { mutableStateOf("saved") }
     var filter by rememberSaveable { mutableStateOf(SavedBucket.All.name) }
-    var markFilter by rememberSaveable { mutableStateOf(SavedMark.NONE) }  // NONE here = All marks
+    // NONE = All, "read" = done unmarked, else SavedMark.LIKED / LOVED.
+    var markFilter by rememberSaveable { mutableStateOf(SavedMark.NONE) }
     val tabs = listOf("saved", "done", "history")
     val isHistory = list == "history"
     val isDone = list == "done"
@@ -2004,12 +2005,16 @@ fun SavedScreen(onBack: () -> Unit) {
     val markCounts = remember(inList) {
         mapOf(
             SavedMark.NONE to inList.size,
+            "read" to inList.count { it.cleanMark == SavedMark.NONE },
             SavedMark.LIKED to inList.count { it.cleanMark == SavedMark.LIKED },
             SavedMark.LOVED to inList.count { it.cleanMark == SavedMark.LOVED },
         )
     }
-    val markShown = if (isDone && markFilter != SavedMark.NONE)
-        inList.filter { it.cleanMark == markFilter } else inList
+    val markShown = when {
+        !isDone || markFilter == SavedMark.NONE -> inList
+        markFilter == "read" -> inList.filter { it.cleanMark == SavedMark.NONE }
+        else -> inList.filter { it.cleanMark == markFilter }
+    }
     val counts = remember(markShown, d.pickHistory, isHistory) {
         val m = if (isHistory) d.pickHistory.groupingBy { savedBucket(it.kind, it.url) }.eachCount()
             else markShown.groupingBy { savedBucket(it) }.eachCount()
@@ -2051,30 +2056,86 @@ fun SavedScreen(onBack: () -> Unit) {
                     selected = tabs.indexOf(list).coerceAtLeast(0),
                 ) { i -> list = tabs[i] }
             }
-            // No filters over an empty list — the empty state says it all.
+            // No filter over an empty list \u2014 the empty state says it all.
+            // One menu instead of chip rows: Status (Done only) + Kind.
             if (!listEmpty) {
-                // Mark row is secondary (compact) and only earns its space once
-                // something is actually liked/loved, or a mark filter is active.
-                val likedCount = markCounts[SavedMark.LIKED] ?: 0
-                val lovedCount = markCounts[SavedMark.LOVED] ?: 0
-                if (isDone && (likedCount + lovedCount > 0 || markFilter != SavedMark.NONE)) Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Chip("All marks \u00b7 ${markCounts[SavedMark.NONE] ?: 0}", markFilter == SavedMark.NONE, compact = true) { markFilter = SavedMark.NONE }
-                    if (likedCount > 0 || markFilter == SavedMark.LIKED)
-                        Chip("Liked \u00b7 $likedCount", markFilter == SavedMark.LIKED, compact = true) { markFilter = SavedMark.LIKED }
-                    if (lovedCount > 0 || markFilter == SavedMark.LOVED)
-                        Chip("Loved \u00b7 $lovedCount", markFilter == SavedMark.LOVED, compact = true) { markFilter = SavedMark.LOVED }
+                var menuOpen by remember { mutableStateOf(false) }
+                val markLabel = when (markFilter) {
+                    "read" -> "Read"; SavedMark.LIKED -> "Liked"; SavedMark.LOVED -> "Loved"; else -> null
                 }
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    buckets.forEach { b ->
-                        Chip("${b.label} \u00b7 ${counts[b] ?: 0}", selected == b) { filter = b.name }
+                val activeParts = listOfNotNull(
+                    if (isDone) markLabel else null,
+                    if (selected != SavedBucket.All) selected.label else null,
+                )
+                val shownCount = if (isHistory) shownHistory.size else shown.size
+                Box(Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
+                    Row(
+                        Modifier.clip(c.pillShape)
+                            .background(if (activeParts.isEmpty()) Color.Transparent else c.accentSoft)
+                            .border(c.borderW, if (c.wild || c.sharp) c.ink
+                                else if (activeParts.isEmpty()) c.line else c.accent, c.pillShape)
+                            .clickable { menuOpen = true }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Glyph(G.Sliders, color = if (activeParts.isEmpty()) c.ink else c.accent, size = 16.dp)
+                        Text(
+                            c.cased(if (activeParts.isEmpty()) "All" else activeParts.joinToString(" \u00b7 ")),
+                            style = c.labelStyle.copy(fontSize = T.small.fontSize),
+                            color = if (activeParts.isEmpty()) c.ink else c.accent,
+                            maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+                        )
+                        Text("\u00b7 $shownCount", style = T.small, color = c.muted, maxLines = 1)
+                    }
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                        containerColor = c.surface,
+                        tonalElevation = 0.dp,
+                        shadowElevation = 6.dp,
+                    ) {
+                        // Stays open while picking, so Status + Kind can both
+                        // be set in one visit; tap outside to dismiss.
+                        if (isDone) {
+                            Text("STATUS", style = T.label, color = c.muted,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                            listOf(
+                                SavedMark.NONE to "All",
+                                "read" to "Read",
+                                SavedMark.LIKED to "Liked",
+                                SavedMark.LOVED to "Loved",
+                            ).forEach { (value, label) ->
+                                val n = markCounts[value] ?: 0
+                                if (value == SavedMark.NONE || n > 0 || markFilter == value)
+                                    DropdownMenuItem(
+                                        text = { Text(label, style = T.body, color = c.ink) },
+                                        onClick = { markFilter = value },
+                                        leadingIcon = {
+                                            if (markFilter == value)
+                                                Glyph(G.Check, color = c.accent, size = 18.dp, weight = 2.4f)
+                                            else Spacer(Modifier.width(18.dp))
+                                        },
+                                        trailingIcon = { Text("$n", style = T.small, color = c.muted) },
+                                    )
+                            }
+                            HorizontalDivider(color = c.line, modifier = Modifier.padding(vertical = 4.dp))
+                        }
+                        // Header only when Status sits above it; alone it says nothing.
+                        if (isDone) Text("KIND", style = T.label, color = c.muted,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                        buckets.forEach { b ->
+                            DropdownMenuItem(
+                                text = { Text(b.label, style = T.body, color = c.ink) },
+                                onClick = { filter = b.name },
+                                leadingIcon = {
+                                    if (selected == b)
+                                        Glyph(G.Check, color = c.accent, size = 18.dp, weight = 2.4f)
+                                    else Spacer(Modifier.width(18.dp))
+                                },
+                                trailingIcon = { Text("${counts[b] ?: 0}", style = T.small, color = c.muted) },
+                            )
+                        }
                     }
                 }
             }
@@ -2110,7 +2171,7 @@ fun SavedScreen(onBack: () -> Unit) {
                 Text(
                     when {
                         isDone && markFilter != SavedMark.NONE && selected == SavedBucket.All ->
-                            "Nothing ${markFilter} in Done yet"
+                            if (markFilter == "read") "Nothing read in Done yet" else "Nothing ${markFilter} in Done yet"
                         else -> "No ${selected.label.lowercase()} in $listLabel"
                     },
                     style = T.title, color = c.ink,
