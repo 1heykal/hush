@@ -32,6 +32,7 @@ data class Prefs(
     val draftCycle: Boolean = false,    // Today setup: Pomodoro cycle mode
     val draftRounds: Int = 4,           // cycle rounds, 2..8
     val draftLongBreak: Int = 15,       // cycle long break minutes
+    val statsPeriod: Int = 0,           // Insights dashboard: 0 week, 1 month
 )
 /**
  * A routine: an ordered set of tasks (with their cycles) scheduled on [days]
@@ -135,7 +136,8 @@ object Codec {
             .put("draftOpen", d.prefs.draftOpen).put("draftMinutes", d.prefs.draftMinutes)
             .put("draftBreak", d.prefs.draftBreak).put("draftTaskId", d.prefs.draftTaskId ?: JSONObject.NULL)
             .put("draftCycle", d.prefs.draftCycle).put("draftRounds", d.prefs.draftRounds)
-            .put("draftLongBreak", d.prefs.draftLongBreak))
+            .put("draftLongBreak", d.prefs.draftLongBreak)
+            .put("statsPeriod", d.prefs.statsPeriod))
         o.put("blocked", JSONArray(d.blocked.toList()))
         o.put("tasks", JSONArray().also { a -> d.tasks.forEach { a.put(JSONObject()
             .put("id", it.id).put("title", it.title).put("focusMin", it.focusMin)
@@ -203,6 +205,8 @@ object Codec {
             p.optBoolean("draftCycle", d0.draftCycle),
             p.optInt("draftRounds", d0.draftRounds).coerceIn(2, 8),
             p.optInt("draftLongBreak", d0.draftLongBreak).coerceIn(0, 120),
+            // Optional: saves from before the dashboard have no such field (week).
+            p.optInt("statsPeriod", d0.statsPeriod).coerceIn(0, 1),
         )
         val blocked = HashSet<String>()
         o.optJSONArray("blocked")?.let { a -> for (i in 0 until a.length()) blocked.add(a.getString(i)) }

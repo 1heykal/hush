@@ -1525,6 +1525,7 @@ fun InsightsScreen(perms: PermState) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Header("Insights", "Are you getting your time back?")
         Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            DashboardCard(d, streak, usage?.today?.values?.sum())
             HCard {
                 Text("TODAY, SO FAR", style = T.label, color = c.muted)
                 Text(if (perms.usage) Core.dur(tot) else "-", style = T.display, color = c.ink)
@@ -1640,6 +1641,201 @@ fun InsightsScreen(perms: PermState) {
         },
         dismissButton = { TextButton(onClick = { confirmRestore = false }) { Text("Cancel", color = c.muted) } },
     )
+}
+
+/**
+ * Weekly / monthly dashboard on top of Insights: period switcher (remembered),
+ * summary tiles, grouped focused/screen bars with a value on every column
+ * (7 days, or Mon–Sun slices of the month), comparison against the same
+ * elapsed slice of the previous period, and the top tasks by focused time.
+ * The rolling week graph and heatmap stay below it.
+ */
+@Composable
+private fun DashboardCard(d: Data, streak: Int, screenTodayMs: Long?) {
+    val c = H.c
+    val zone = ZoneId.systemDefault()
+    val today = LocalDate.now()
+    val period = if (d.prefs.statsPeriod == 1) Core.StatsPeriod.MONTH else Core.StatsPeriod.WEEK
+    val screenByDay = remember(d.days, screenTodayMs) {
+        val m = HashMap<LocalDate, Long>()
+        d.days.forEach { (k, v) -> runCatching { LocalDate.parse(k) }.getOrNull()?.let { m[it] = v.screenMs } }
+        if (screenTodayMs != null) m[today] = screenTodayMs
+        m
+    }
+    val s = remember(d.sessions, d.blocksByDay, screenByDay, period) {
+        Core.periodStats(d.sessions, d.blocksByDay, screenByDay, period, today, zone)
+    }
+    val month = period == Core.StatsPeriod.MONTH
+    val rangeFmt = DateTimeFormatter.ofPattern("MMM d")
+    val title = if (month) today.format(DateTimeFormatter.ofPattern("MMMM yyyy"))
+        else "${s.start.format(rangeFmt)} – ${s.end.format(rangeFmt)}"
+    val prevName = if (month) "last month" else "last week"
+
+    HCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(if (month) "Your month" else "Your week", style = T.h, color = c.ink)
+                Text(title, style = T.small, color = c.muted)
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Segmented(listOf("Week", "Month"), d.prefs.statsPeriod.coerceIn(0, 1)) { v ->
+            Store.update { it.copy(prefs = it.prefs.copy(statsPeriod = v)) }
+        }
+        Spacer(Modifier.height(14.dp))
+        // Headline: focused total + like-for-like comparison.
+        Text("FOCUSED", style = T.label, color = c.muted)
+        Text(Core.dur(s.focusedMs), style = T.display, color = c.ink)
+        val delta = s.deltaPct
+        Text(
+            when {
+                delta != null && delta > 0 -> "▲ $delta% vs $prevName by now (${Core.dur(s.prevFocusedMs)})"
+                delta != null && delta < 0 -> "▼ ${-delta}% vs $prevName by now (${Core.dur(s.prevFocusedMs)})"
+                delta != null -> "Same as $prevName by now (${Core.dur(s.prevFocusedMs)})"
+                s.focusedMs > 0 -> "No focus $prevName by now to compare against."
+                else -> "No sessions yet ${if (month) "this month" else "this week"}."
+            },
+            style = T.small,
+            color = when {
+                delta != null && delta > 0 -> c.moss
+                delta != null && delta < 0 -> c.clay
+                else -> c.muted
+            },
+        )
+        Spacer(Modifier.height(14.dp))
+        // Summary tiles, two per row.
+        val bestFmt = DateTimeFormatter.ofPattern("EEE d MMM")
+        val tiles = listOf(
+            Triple("Sessions", "${s.sessions}", "${s.activeDays} active day${if (s.activeDays == 1) "" else "s"}"),
+            Triple("Avg / active day", if (s.activeDays > 0) Core.dur(s.avgPerActiveDayMs) else "—", "focused time"),
+            Triple("Best day", s.bestDay?.format(bestFmt) ?: "—", if (s.bestDay != null) Core.dur(s.bestDayMs) + " focused" else "nothing logged yet"),
+            Triple("Streak", if (streak > 0) "$streak day${if (streak == 1) "" else "s"}" else "—", "current"),
+            Triple("Deep", s.deepPct?.let { "$it%" } ?: "—", if (s.deepPct != null) "of rated sessions" else "rate sessions to see"),
+            Triple("Breaks", Core.dur(s.breakMs), "taken ${if (month) "this month" else "this week"}"),
+            Triple("Resisted", "${s.resisted}x", "held the line"),
+            Triple("Active days", "${s.activeDays}", "of ${s.elapsedEnd.toEpochDay() - s.start.toEpochDay() + 1} so far"),
+        )
+        tiles.chunked(2).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                row.forEach { (label, value, sub) ->
+                    Column(
+                        Modifier.weight(1f).clip(RoundedCornerShape(16.dp)).background(c.bg)
+                            .border(1.dp, c.line, RoundedCornerShape(16.dp)).padding(12.dp),
+                    ) {
+                        Text(label.uppercase(), style = T.label, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(value, style = T.title, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(sub, style = T.small, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (row.size == 1) Spacer(Modifier.weight(1f))
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+        Spacer(Modifier.height(4.dp))
+        // Grouped bars: screen (accent) beside focused (moss), values on every column.
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(Modifier.size(10.dp).clip(CircleShape).background(c.accent.copy(alpha = 0.55f)))
+                Text("Screen", style = T.small, color = c.muted)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(Modifier.size(10.dp).clip(CircleShape).background(c.moss))
+                Text("Focused", style = T.small, color = c.muted)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        StatsBars(s, today)
+        Spacer(Modifier.height(16.dp))
+        Text("Top tasks", style = T.h, color = c.ink)
+        Spacer(Modifier.height(8.dp))
+        if (s.topTasks.isEmpty()) {
+            Text("Finish a session and your heaviest tasks show up here.", style = T.small, color = c.muted)
+        } else {
+            val top = s.topTasks.first().focusedMs.toFloat().coerceAtLeast(1f)
+            s.topTasks.forEach { t ->
+                Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                    Row {
+                        Text(t.title, style = T.small, color = c.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${Core.dur(t.focusedMs)} · ${t.sessions}x", style = T.small, color = c.muted)
+                    }
+                    Spacer(Modifier.height(5.dp))
+                    Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(c.line)) {
+                        Box(Modifier.fillMaxWidth(t.focusedMs / top).fillMaxHeight().background(c.moss))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Grouped screen/focused bars for dashboard buckets; every column labelled. */
+@Composable
+private fun StatsBars(s: Core.PeriodStats, today: LocalDate) {
+    val c = H.c
+    val max = s.buckets.maxOfOrNull { maxOf(it.focusedMs, it.screenMs) }?.toFloat()?.coerceAtLeast(1f) ?: 1f
+    fun compact(ms: Long): String {
+        val mins = (ms / 60_000).toInt()
+        return when {
+            mins >= 60 -> "${mins / 60}h%02d".format(mins % 60)
+            ms > 0 && mins == 0 -> "<1m"
+            else -> "${mins}m"
+        }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        s.buckets.forEach { b ->
+            val future = b.start.isAfter(today)
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(compact(b.screenMs), style = T.label, color = if (future) c.muted.copy(alpha = 0.4f) else c.accent, maxLines = 1)
+                Text(compact(b.focusedMs), style = T.label, color = if (future) c.muted.copy(alpha = 0.4f) else c.moss, maxLines = 1)
+            }
+        }
+    }
+    Spacer(Modifier.height(4.dp))
+    Box(Modifier.fillMaxWidth().height(110.dp)) {
+        Canvas(Modifier.fillMaxSize()) {
+            for (g in 0..4) {
+                val gy = size.height * g / 4f
+                drawLine(c.line, Offset(0f, gy), Offset(size.width, gy), strokeWidth = 1.2f)
+            }
+        }
+        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            s.buckets.forEach { b ->
+                val future = b.start.isAfter(today)
+                Row(
+                    Modifier.weight(1f).fillMaxHeight(),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom,
+                ) {
+                    Box(
+                        Modifier.weight(1f)
+                            .fillMaxHeight((b.screenMs / max).coerceIn(0.02f, 1f))
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(c.accent.copy(alpha = if (future || b.screenMs == 0L) 0.18f else 0.55f)),
+                    )
+                    Box(
+                        Modifier.weight(1f)
+                            .fillMaxHeight((b.focusedMs / max).coerceIn(0.02f, 1f))
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(c.moss.copy(alpha = if (future || b.focusedMs == 0L) 0.18f else 0.9f)),
+                    )
+                }
+            }
+        }
+    }
+    Spacer(Modifier.height(6.dp))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        s.buckets.forEach { b ->
+            val label = if (s.period == Core.StatsPeriod.WEEK)
+                b.start.dayOfWeek.getDisplayName(DayStyle.SHORT, Locale.getDefault())
+            else if (b.start == b.end) "${b.start.dayOfMonth}"
+            else "${b.start.dayOfMonth}–${b.end.dayOfMonth}"
+            val isToday = today in b.start..b.end
+            Text(
+                label, style = T.label, textAlign = TextAlign.Center, maxLines = 1,
+                color = if (isToday) c.ink else c.muted,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
 }
 
 /**

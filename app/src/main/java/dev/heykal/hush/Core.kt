@@ -517,6 +517,141 @@ object Core {
         return if (rated.isEmpty()) null else rated.count { it == 3 } * 100 / rated.size
     }
 
+    // ---- insights: weekly / monthly dashboard --------------------------------
+
+    enum class StatsPeriod { WEEK, MONTH }
+
+    /** One chart column: a day in WEEK, a Mon–Sun slice of the month in MONTH. */
+    data class StatsBucket(
+        val start: java.time.LocalDate, val end: java.time.LocalDate,
+        val focusedMs: Long, val screenMs: Long,
+    )
+
+    data class TaskStat(val title: String, val focusedMs: Long, val sessions: Int)
+
+    /**
+     * Aggregates for the current calendar week (Mon–Sun) or month, counted up to
+     * [elapsedEnd] (today): future days of the period chart as empty, never as data.
+     * [prevFocusedMs] is the same elapsed slice of the previous period (last week
+     * Mon–same weekday, last month 1st–same day), so [deltaPct] compares like with
+     * like instead of a partial period against a full one. Null when the previous
+     * slice had no focus to compare against.
+     */
+    data class PeriodStats(
+        val period: StatsPeriod,
+        val start: java.time.LocalDate, val end: java.time.LocalDate, val elapsedEnd: java.time.LocalDate,
+        val focusedMs: Long,          // focus + overtime
+        val breakMs: Long,
+        val sessions: Int,
+        val activeDays: Int,          // days with any focused time
+        val avgPerActiveDayMs: Long,
+        val bestDay: java.time.LocalDate?, val bestDayMs: Long,
+        val deepPct: Int?,            // null until a session in the period is rated
+        val resisted: Int,            // blocked-app hits (blocksByDay)
+        val buckets: List<StatsBucket>,
+        val topTasks: List<TaskStat>, // top 5 by focused time
+        val prevFocusedMs: Long,
+        val deltaPct: Int?,
+    )
+
+    fun periodStats(
+        sessions: List<SessionLog>,
+        blocksByDay: Map<String, Int>,
+        screenByDay: Map<java.time.LocalDate, Long>,
+        period: StatsPeriod,
+        today: java.time.LocalDate,
+        zone: java.time.ZoneId,
+    ): PeriodStats {
+        val start: java.time.LocalDate
+        val end: java.time.LocalDate
+        val prevStart: java.time.LocalDate
+        val prevEnd: java.time.LocalDate
+        when (period) {
+            StatsPeriod.WEEK -> {
+                start = today.minusDays((today.dayOfWeek.value - 1).toLong())
+                end = start.plusDays(6)
+                prevStart = start.minusDays(7)
+                prevEnd = prevStart.plusDays((today.toEpochDay() - start.toEpochDay()))
+            }
+            StatsPeriod.MONTH -> {
+                start = today.withDayOfMonth(1)
+                end = start.plusMonths(1).minusDays(1)
+                prevStart = start.minusMonths(1)
+                val prevLen = prevStart.lengthOfMonth()
+                prevEnd = prevStart.plusDays(minOf(today.dayOfMonth, prevLen) - 1L)
+            }
+        }
+        fun dayOf(s: SessionLog) = java.time.Instant.ofEpochMilli(s.start).atZone(zone).toLocalDate()
+        val cur = sessions.filter { dayOf(it) in start..today }
+        val prevFocused = sessions.filter { dayOf(it) in prevStart..prevEnd }
+            .sumOf { it.focusMs + it.overtimeMs }
+
+        val byDay = HashMap<java.time.LocalDate, Long>()
+        for (s in cur) {
+            val d = dayOf(s)
+            byDay[d] = (byDay[d] ?: 0L) + s.focusMs + s.overtimeMs
+        }
+        val focused = byDay.values.sum()
+        val activeDays = byDay.values.count { it > 0 }
+        val best = byDay.entries.filter { it.value > 0 }
+            .sortedWith(compareByDescending<Map.Entry<java.time.LocalDate, Long>> { it.value }.thenBy { it.key })
+            .firstOrNull()
+
+        // Chart columns: 7 days for a week; Mon–Sun slices (5–6) for a month, so
+        // every column stays wide enough to carry its value labels.
+        val ranges = ArrayList<Pair<java.time.LocalDate, java.time.LocalDate>>()
+        if (period == StatsPeriod.WEEK) {
+            for (i in 0..6) ranges.add(start.plusDays(i.toLong()) to start.plusDays(i.toLong()))
+        } else {
+            var b = start
+            while (!b.isAfter(end)) {
+                val bEnd = minOf(b.plusDays((7 - b.dayOfWeek.value).toLong()), end)
+                ranges.add(b to bEnd)
+                b = bEnd.plusDays(1)
+            }
+        }
+        val buckets = ranges.map { (bs, be) ->
+            var f = 0L; var sc = 0L; var d = bs
+            while (!d.isAfter(be)) {
+                if (!d.isAfter(today)) { f += byDay[d] ?: 0L; sc += screenByDay[d] ?: 0L }
+                d = d.plusDays(1)
+            }
+            StatsBucket(bs, be, f, sc)
+        }
+
+        val topTasks = cur.groupBy { it.title.trim().ifBlank { "Untitled" }.lowercase() }
+            .map { (_, v) ->
+                TaskStat(
+                    v.first().title.trim().ifBlank { "Untitled" },
+                    v.sumOf { it.focusMs + it.overtimeMs }, v.size,
+                )
+            }
+            .filter { it.focusedMs > 0 }
+            .sortedWith(compareByDescending<TaskStat> { it.focusedMs }.thenByDescending { it.sessions }.thenBy { it.title.lowercase() })
+            .take(5)
+
+        var resisted = 0
+        var d = start
+        while (!d.isAfter(today)) { resisted += blocksByDay[d.toString()] ?: 0; d = d.plusDays(1) }
+
+        return PeriodStats(
+            period = period, start = start, end = end, elapsedEnd = today,
+            focusedMs = focused,
+            breakMs = cur.sumOf { it.breakMs },
+            sessions = cur.size,
+            activeDays = activeDays,
+            avgPerActiveDayMs = if (activeDays > 0) focused / activeDays else 0L,
+            bestDay = best?.key, bestDayMs = best?.value ?: 0L,
+            deepPct = deepPercent(cur.map { it.rating }),
+            resisted = resisted,
+            buckets = buckets,
+            topTasks = topTasks,
+            prevFocusedMs = prevFocused,
+            deltaPct = if (prevFocused > 0)
+                Math.round((focused - prevFocused) * 100.0 / prevFocused).toInt() else null,
+        )
+    }
+
     // ---- routines: weekday schedule ------------------------------------------
 
     /** Weekdays are ISO: 1 = Monday .. 7 = Sunday. A routine defaults to all seven. */
