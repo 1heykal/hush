@@ -246,7 +246,7 @@
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
         </provider>
 
-        <!-- Home Screen widgets: Focus, Streak and Today. Heatmap receiver stays registered
+        <!-- Home Screen widgets: Focus, Streak, Today and Picks. Heatmap receiver stays registered
              as an alias rendering Today so placed copies keep updating; its provider xml
              sets hide_from_picker (host may ignore it, label reads as Today). -->
         <receiver android:name=".FocusWidget" android:exported="true" android:label="@string/widget_focus_name">
@@ -264,6 +264,10 @@
         <receiver android:name=".HeatmapWidget" android:exported="true" android:label="@string/widget_heatmap_name">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_heatmap" />
+        </receiver>
+        <receiver android:name=".PicksWidget" android:exported="true" android:label="@string/widget_picks_name">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_picks" />
         </receiver>
         <receiver android:name=".WidgetActionReceiver" android:exported="false" />
         <receiver android:name=".WidgetClockReceiver" android:exported="true">

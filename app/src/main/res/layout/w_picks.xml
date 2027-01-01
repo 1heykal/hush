@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Today's Picks widget, wide/tall: header pill + refresh icon, then the three picks.
+     Each row opens its link; the header opens the Read tab. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/w_root" android:layout_width="match_parent" android:layout_height="match_parent" android:background="@drawable/w_bg" android:padding="14dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical">
+        <LinearLayout android:id="@+id/w_picks_head" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:background="@drawable/w_pill"
+                android:paddingLeft="9dp" android:paddingRight="9dp" android:paddingTop="3dp" android:paddingBottom="3dp"
+                android:text="TODAY'S PICKS" android:textColor="@color/w_accent" android:textSize="10sp" android:textStyle="bold" android:letterSpacing="0.14" />
+            <FrameLayout android:layout_width="0dp" android:layout_height="0dp" android:layout_weight="1" />
+            <ImageButton android:id="@+id/w_refresh_btn" android:layout_width="36dp" android:layout_height="36dp" android:background="@drawable/w_icon_btn"
+                android:padding="8dp" android:scaleType="fitCenter" android:src="@drawable/w_ic_refresh" android:contentDescription="Refresh picks" />
+        </LinearLayout>
+        <LinearLayout android:id="@+id/w_pick0" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:gravity="center_vertical" android:orientation="vertical" android:paddingTop="6dp" android:paddingBottom="6dp">
+            <TextView android:id="@+id/w_kind0" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="PODCAST" android:textColor="@color/w_accent" android:textSize="10sp" android:textStyle="bold" android:letterSpacing="0.14" android:maxLines="1" android:ellipsize="end" />
+            <TextView android:id="@+id/w_pick_title0" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:fontFamily="serif"
+                android:text="A podcast for today" android:textColor="@color/w_ink" android:textSize="15sp" android:maxLines="2" android:ellipsize="end" />
+        </LinearLayout>
+        <FrameLayout android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/w_line" />
+        <LinearLayout android:id="@+id/w_pick1" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:gravity="center_vertical" android:orientation="vertical" android:paddingTop="6dp" android:paddingBottom="6dp">
+            <TextView android:id="@+id/w_kind1" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="BOOK" android:textColor="@color/w_accent" android:textSize="10sp" android:textStyle="bold" android:letterSpacing="0.14" android:maxLines="1" android:ellipsize="end" />
+            <TextView android:id="@+id/w_pick_title1" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:fontFamily="serif"
+                android:text="A book for today" android:textColor="@color/w_ink" android:textSize="15sp" android:maxLines="2" android:ellipsize="end" />
+        </LinearLayout>
+        <FrameLayout android:layout_width="match_parent" android:layout_height="1dp" android:background="@color/w_line" />
+        <LinearLayout android:id="@+id/w_pick2" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:gravity="center_vertical" android:orientation="vertical" android:paddingTop="6dp" android:paddingBottom="6dp">
+            <TextView android:id="@+id/w_kind2" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="WATCH" android:textColor="@color/w_accent" android:textSize="10sp" android:textStyle="bold" android:letterSpacing="0.14" android:maxLines="1" android:ellipsize="end" />
+            <TextView android:id="@+id/w_pick_title2" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:fontFamily="serif"
+                android:text="Something to watch today" android:textColor="@color/w_ink" android:textSize="15sp" android:maxLines="2" android:ellipsize="end" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>

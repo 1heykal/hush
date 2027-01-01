@@ -6,6 +6,8 @@
     <string name="widget_today_desc">Your last 15 weeks of focus, with today\'s focused time, resisted opens and streak. Frozen days stay ice-blue.</string>
     <string name="widget_streak_name">Hush Streak</string>
     <string name="widget_streak_desc">Your day streak, focused time today, and the last seven days at a glance.</string>
+    <string name="widget_picks_name">Hush Picks</string>
+    <string name="widget_picks_desc">Today\'s three picks - a podcast, a book, and something to watch. Tap one to open it, or refresh for a new trio.</string>
     <!-- Legacy Heatmap provider renders Today; label matches in case a host ignores hide_from_picker. -->
     <string name="widget_heatmap_name">Hush Today</string>
 </resources>

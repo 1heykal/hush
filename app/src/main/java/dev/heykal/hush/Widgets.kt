@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
+import android.net.Uri
 import android.os.SystemClock
 import android.view.View
 import android.widget.RemoteViews
@@ -25,9 +26,10 @@ import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
- * Home Screen widgets (classic RemoteViews: no extra library). Three designs: Focus (adaptive
- * idle/active), Streak (streak + focused today + week dots), and Today (heatmap grid +
- * focused/resisted/streak line). HeatmapWidget stays registered as an alias rendering Today,
+ * Home Screen widgets (classic RemoteViews: no extra library). Four designs: Focus (adaptive
+ * idle/active), Streak (streak + focused today + week dots), Today (heatmap grid +
+ * focused/resisted/streak line), and Picks (today's three picks, refreshable in place).
+ * HeatmapWidget stays registered as an alias rendering Today,
  * so already-placed copies keep updating; its provider xml carries hide_from_picker.
  *
  * Updates are event-driven, never on a timer: Engine.sync() (session start, phase change, finish), the app
@@ -44,6 +46,7 @@ object Widgets {
     const val ACT_PAUSE = "dev.heykal.hush.WIDGET_PAUSE"
     const val ACT_RESUME = "dev.heykal.hush.WIDGET_RESUME"
     const val ACT_REFRESH = "dev.heykal.hush.WIDGET_REFRESH"
+    const val ACT_PICKS_REFRESH = "dev.heykal.hush.WIDGET_PICKS_REFRESH"
     const val ACT_SLEEP_STOP = "dev.heykal.hush.SLEEP_STOP"
     const val ACT_SLEEP_KEEP = "dev.heykal.hush.SLEEP_KEEP"
     const val EXTRA_TASK = "task"
@@ -78,6 +81,7 @@ object Widgets {
         each(StreakWidget::class.java) { wide, _ -> streak(c, d, wide) }
         each(TodayWidget::class.java) { wide, _ -> today(c, d, wide) }
         each(HeatmapWidget::class.java) { wide, _ -> today(c, d, wide) }
+        each(PicksWidget::class.java) { wide, tall -> picks(c, wide, tall) }
         if (any) scheduleNext(c)
     }
 
@@ -391,6 +395,55 @@ object Widgets {
         return rv
     }
 
+    // ---------------------------------------------------------------- picks
+
+    /**
+     * Today's three picks (podcast / book / watch), same trio and same refresh counter as the
+     * Read tab, so the widget and the app always agree. A row tap opens the pick's link; the
+     * header (and anywhere else) opens Read. The refresh icon rolls a new trio in place.
+     * Shown picks land in History exactly like in-app, deduped by URL.
+     */
+    private fun picks(c: Context, wide: Boolean, tall: Boolean): RemoteViews {
+        val recs = Daily.recs(c)
+        recordShown(recs)
+        val rv = RemoteViews(c.packageName, if (wide && tall) R.layout.w_picks else R.layout.w_picks_s)
+        val rows = intArrayOf(R.id.w_pick0, R.id.w_pick1, R.id.w_pick2)
+        val kinds = intArrayOf(R.id.w_kind0, R.id.w_kind1, R.id.w_kind2)
+        val titles = intArrayOf(R.id.w_pick_title0, R.id.w_pick_title1, R.id.w_pick_title2)
+        recs.take(3).forEachIndexed { i, r ->
+            rv.setTextViewText(kinds[i], r.kind)
+            rv.setTextViewText(titles[i], r.title)
+            rv.setOnClickPendingIntent(rows[i], openUrl(c, r.url))
+        }
+        rv.setOnClickPendingIntent(R.id.w_refresh_btn, act(c, ACT_PICKS_REFRESH))
+        rv.setOnClickPendingIntent(R.id.w_picks_head, open(c, 2))   // Read tab
+        rv.setOnClickPendingIntent(R.id.w_root, open(c, 2))
+        return rv
+    }
+
+    private fun openUrl(c: Context, url: String): PendingIntent = PendingIntent.getActivity(
+        c, url.hashCode(),
+        Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    /** Picks on show land in History (first-shown kept); a no-op write is skipped entirely. */
+    private fun recordShown(recs: List<Daily.Rec>) {
+        val known = Store.data.value.pickHistory.mapTo(HashSet()) { it.url }
+        if (recs.none { it.url.isNotBlank() && it.url !in known }) return
+        val now = System.currentTimeMillis()
+        Store.update { st ->
+            st.copy(pickHistory = st.pickHistory.withShown(
+                recs.map { PickHistoryItem(it.kind, it.title, it.why, it.url, now) }))
+        }
+    }
+
+    /** Widget refresh tap: same bump as the Read tab's Refresh, then the new trio is shown. */
+    fun refreshPicks(c: Context) {
+        Daily.bumpRefresh(c)
+        recordShown(Daily.recs(c))
+    }
+
     // ---------------------------------------------------------------- scheduling
 
     /** One alarm: 18:00 (streak "at risk") if that's still ahead, otherwise midnight (new day). */
@@ -422,6 +475,7 @@ open class HushWidget : AppWidgetProvider() {
 class FocusWidget : HushWidget()
 class StreakWidget : HushWidget()
 class TodayWidget : HushWidget()
+class PicksWidget : HushWidget()
 
 // Legacy provider, kept registered so already-placed widgets keep updating; renders the
 // merged Today design and is hidden from the picker via hide_from_picker in its provider xml
@@ -447,6 +501,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
             Widgets.ACT_RESUME -> Engine.resume(ctx)
             Widgets.ACT_SLEEP_STOP -> Engine.stopSleep(ctx)
             Widgets.ACT_SLEEP_KEEP -> Engine.keepSleeping(ctx)
+            Widgets.ACT_PICKS_REFRESH -> Widgets.refreshPicks(ctx)
             Widgets.ACT_REFRESH -> Unit   // redraw below is the whole job now
         }
         val p = goAsync()
