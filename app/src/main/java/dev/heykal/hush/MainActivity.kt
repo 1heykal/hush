@@ -34,7 +34,7 @@ class MainActivity : ComponentActivity() {
     private var permTick by mutableIntStateOf(0)
     fun bump() { permTick++ }
 
-    /** Tab requested by a widget tap (0 Today, 1 Tasks, 2 Read, 3 Insights, 4 Apps sub-screen); -1 = none. */
+    /** Tab requested by a widget tap, legacy numbering (0 Focus, 1 Plan/Tasks, 2 Plan/Ideas, 3 Insights, 4 Apps); -1 = none. */
     var wantTab by mutableIntStateOf(-1); private set
     fun tabHandled() { wantTab = -1 }
 
@@ -165,39 +165,56 @@ private fun Root(host: MainActivity, permTick: Int) {
         )
     }
 
+    // Tabs per Osama's redesign: Focus / Plan / Apps / Insights.
+    // Plan sections: 0 Tasks, 1 Routines, 2 Ideas (picks + saved).
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var planSection by rememberSaveable { mutableIntStateOf(0) }
     var settings by rememberSaveable { mutableStateOf(false) }
-    // Apps is a sub-screen, not a tab: it sits over whichever screen opened it
-    // (Today, or Settings which stays true underneath), so back returns there.
-    var apps by rememberSaveable { mutableStateOf(false) }
+    val d by Store.data.collectAsState()
+    // First run only: Welcome -> Choose apps -> Permissions. Existing
+    // installs have welcomed=true (see Prefs), so they never see this.
+    var onboardStep by rememberSaveable { mutableIntStateOf(0) }
     LaunchedEffect(host.wantTab) {
         when (host.wantTab) {
-            in 0..3 -> { tab = host.wantTab; settings = false; apps = false }
-            4 -> { tab = 0; settings = false; apps = true }   // widget setup: Apps over Today
+            0 -> { tab = 0; settings = false }
+            1 -> { tab = 1; planSection = 0; settings = false }
+            2 -> { tab = 1; planSection = 2; settings = false }
+            3 -> { tab = 3; settings = false }
+            4 -> { tab = 2; settings = false }
         }
         if (host.wantTab >= 0) host.tabHandled()
     }
-    BackHandler(enabled = apps || settings || tab != 0) {
-        when { apps -> apps = false; settings -> settings = false; else -> tab = 0 }
+    BackHandler(enabled = settings || tab != 0) {
+        when { settings -> settings = false; else -> tab = 0 }
     }
 
     Box(Modifier.fillMaxSize().background(c.bg)) {
         StyleBackdrop()
-        Column(Modifier.fillMaxSize()) {
+        if (!d.prefs.welcomed) {
+            Box(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                when (onboardStep) {
+                    0 -> WelcomeScreen { onboardStep = 1 }
+                    1 -> AppsScreen(perms, fix, onboarding = true, onContinue = { onboardStep = 2 })
+                    else -> PermissionsScreen(perms, fix) {
+                        Store.update { it.copy(prefs = it.prefs.copy(welcomed = true)) }
+                    }
+                }
+            }
+        } else Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f).statusBarsPadding()) {
-            if (apps) AppsScreen(perms, fix) { apps = false }
-            else if (settings) SettingsScreen(perms, fix, { settings = false },
+            if (settings) SettingsScreen(perms, fix, { settings = false },
                 onExport = { exportLauncher.launch("hush-backup-${LocalDate.now()}.json") },
                 onImport = { importLauncher.launch(arrayOf("*/*")) },
-                openApps = { apps = true })
+                openApps = { settings = false; tab = 2 })
             else when (tab) {
-                0 -> TodayScreen(perms, fix, { tab = it }, { settings = true }, openApps = { apps = true })
-                1 -> TasksScreen { tab = 0 }
-                2 -> ReadScreen()
+                0 -> TodayScreen(perms, fix, { tab = it }, { settings = true }, openApps = { tab = 2 })
+                1 -> PlanScreen(onStarted = { tab = 0 }, section = planSection, onSection = { planSection = it })
+                2 -> AppsScreen(perms, fix, onContinue = { tab = 0 })
                 else -> InsightsScreen(perms)
             }
         }
-        if (!settings && !apps) BottomBar(tab) { tab = it }
+        // In session on Focus: immersive, no tab bar.
+        if (!settings && !(tab == 0 && d.active != null)) BottomBar(tab) { tab = it }
         }
     }
 }
@@ -205,7 +222,7 @@ private fun Root(host: MainActivity, permTick: Int) {
 @Composable
 private fun BottomBar(selected: Int, onSelect: (Int) -> Unit) {
     val c = H.c
-    val items = listOf("Today" to G.Focus, "Tasks" to G.Tasks, "Read" to G.Book, "Insights" to G.Bars)
+    val items = listOf("Focus" to G.Focus, "Plan" to G.Tasks, "Apps" to G.Apps, "Insights" to G.Bars)
     Column(Modifier.fillMaxWidth().background(when { c.flat -> c.bg; c.style == 3 || c.style == 6 || c.style == 10 -> c.surface.copy(alpha = 0.92f); else -> c.surface })) {
         Box(Modifier.fillMaxWidth().height(if (c.wild || c.sharp) 3.dp else 1.dp).background(if (c.wild || c.sharp) c.ink else c.line))
         Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 8.dp)) {

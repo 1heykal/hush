@@ -115,6 +115,7 @@ enum class G(val d: String) {
     More("M12,5 a1,1 0 1,0 0.01,0 z M12,12 a1,1 0 1,0 0.01,0 z M12,19 a1,1 0 1,0 0.01,0 z"),
     Pause("M8,5 v14 M16,5 v14"),
     ChevronDown("M5,9 l7,7 7,-7"),
+    Flame("M12,3 C12,7 8,9 8,13 a4.5,4.5 0 0,0 9,0 C17,9.5 14,7.5 13.5,5 C13,6.5 12.3,7.3 11.5,8 C11.8,6 12,4.5 12,3 z"),
 }
 
 @Composable
@@ -250,7 +251,7 @@ val Pal.borderW: Dp get() = when (style) {
 /** Border colour: ink on print styles, quiet line elsewhere. */
 val Pal.edge: Color get() = if (wild || sharp) ink else line
 /** Selected chip fills solid on Riso/Bauhaus; elsewhere it tints. */
-val Pal.chipFill: Boolean get() = style == 1 || style == 2 || style == 5
+val Pal.chipFill: Boolean get() = style == 0 || style == 1 || style == 2 || style == 5
 
 @Composable
 fun HButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, kind: Kind = Kind.Primary, enabled: Boolean = true) {
@@ -318,6 +319,47 @@ fun HoldButton(text: String, onDone: () -> Unit, modifier: Modifier = Modifier, 
     }
 }
 
+
+/**
+ * Circular hold-to-confirm for the immersive session screen: press and hold
+ * the disc, a clay arc sweeps around it, release early and it resets.
+ * The label sits under the disc, quiet until held.
+ */
+@Composable
+fun HoldCircle(label: String, holdMs: Int = 1500, onDone: () -> Unit) {
+    val c = H.c
+    val scope = rememberCoroutineScope()
+    val p = remember { Animatable(0f) }
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier.size(64.dp)
+                .semantics { contentDescription = label; role = Role.Button }
+                .pointerInput(Unit) {
+                    detectTapGestures(onPress = {
+                        val job = scope.launch { p.animateTo(1f, tween(holdMs, easing = LinearEasing)); onDone() }
+                        tryAwaitRelease()
+                        job.cancel()
+                        scope.launch { p.snapTo(0f) }
+                    })
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val w = 2.5.dp.toPx()
+                val inset = w / 2 + 1.dp.toPx()
+                drawCircle(if (c.flat) Color.Transparent else c.surface, radius = size.minDimension / 2 - 4.dp.toPx())
+                drawArc(c.line, 0f, 360f, false, Offset(inset, inset),
+                    Size(size.width - inset * 2, size.height - inset * 2), style = Stroke(w, cap = StrokeCap.Round))
+                if (p.value > 0f) drawArc(c.clay, -90f, 360f * p.value, false, Offset(inset, inset),
+                    Size(size.width - inset * 2, size.height - inset * 2), style = Stroke(w, cap = StrokeCap.Round))
+            }
+            Glyph(G.Close, color = c.clay, size = 22.dp, weight = 2f)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(if (p.value > 0f) "Keep holding..." else label, style = T.small, color = c.clay, maxLines = 1)
+    }
+}
+
 @Composable
 fun HCard(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, tint: Color? = null, content: @Composable ColumnScope.() -> Unit) {
     val c = H.c
@@ -372,13 +414,17 @@ fun Chip(text: String, selected: Boolean, compact: Boolean = false, onClick: () 
 @Composable
 fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     val c = H.c
-    Row(Modifier.fillMaxWidth().clip(c.pillShape).background(if (c.flat) c.line.copy(alpha = 0.35f) else c.bg).border(c.borderW, c.edge, c.pillShape).padding(4.dp)) {
+    // Classic segmented is a light pill on a white track (Osama's redesign);
+    // print styles keep the solid fill.
+    val selBg = if (c.style == 0 || c.flat) c.accentSoft else c.accent
+    val selFg = if (c.style == 0 || c.flat) c.accent else c.onAccent
+    Row(Modifier.fillMaxWidth().clip(c.pillShape).background(if (c.flat) c.line.copy(alpha = 0.35f) else if (c.style == 0) c.surface else c.bg).border(c.borderW, c.edge, c.pillShape).padding(4.dp)) {
         options.forEachIndexed { i, o ->
             Box(
-                Modifier.weight(1f).clip(c.pillShape).background(if (i == selected) c.accent else Color.Transparent)
+                Modifier.weight(1f).clip(c.pillShape).background(if (i == selected) selBg else Color.Transparent)
                     .clickable { onSelect(i) }.padding(vertical = 10.dp),
                 contentAlignment = Alignment.Center,
-            ) { Text(c.cased(o), style = c.labelStyle.copy(fontSize = T.small.fontSize), color = if (i == selected) c.onAccent else c.ink, textAlign = TextAlign.Center, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 6.dp)) }
+            ) { Text(c.cased(o), style = c.labelStyle.copy(fontSize = T.small.fontSize), color = if (i == selected) selFg else c.ink, textAlign = TextAlign.Center, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 6.dp)) }
         }
     }
 }

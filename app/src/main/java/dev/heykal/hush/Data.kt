@@ -33,6 +33,10 @@ data class Prefs(
     val draftRounds: Int = 4,           // cycle rounds, 2..8
     val draftLongBreak: Int = 15,       // cycle long break minutes
     val statsPeriod: Int = 0,           // Insights dashboard: 0 week, 1 month
+    val quietFinish: Boolean = false,   // session options: skip the tone when a session ends
+    // Welcome shown once on a truly fresh install (Codec.fresh sets false).
+    // Default true so existing installs/backups without the field never see it.
+    val welcomed: Boolean = true,
 )
 /**
  * A routine: an ordered set of tasks (with their cycles) scheduled on [days]
@@ -166,6 +170,7 @@ object Codec {
 
     fun fresh() = Data(
         deviceId = UUID.randomUUID().toString(),
+        prefs = Prefs(welcomed = false),
         tasks = listOf(
             Task(UUID.randomUUID().toString(), "Deep work", 50, 10, System.currentTimeMillis()),
             Task(UUID.randomUUID().toString(), "Quick focus", 25, 5, System.currentTimeMillis()),
@@ -187,7 +192,7 @@ object Codec {
             .put("draftBreak", d.prefs.draftBreak).put("draftTaskId", d.prefs.draftTaskId ?: JSONObject.NULL)
             .put("draftCycle", d.prefs.draftCycle).put("draftRounds", d.prefs.draftRounds)
             .put("draftLongBreak", d.prefs.draftLongBreak)
-            .put("statsPeriod", d.prefs.statsPeriod))
+            .put("statsPeriod", d.prefs.statsPeriod).put("quietFinish", d.prefs.quietFinish).put("welcomed", d.prefs.welcomed))
         o.put("blocked", JSONArray(d.blocked.toList()))
         o.put("tasks", JSONArray().also { a -> d.tasks.forEach { a.put(JSONObject()
             .put("id", it.id).put("title", it.title).put("focusMin", it.focusMin)
@@ -261,6 +266,9 @@ object Codec {
             p.optInt("draftLongBreak", d0.draftLongBreak).coerceIn(0, 120),
             // Optional: saves from before the dashboard have no such field (week).
             p.optInt("statsPeriod", d0.statsPeriod).coerceIn(0, 1),
+            p.optBoolean("quietFinish", d0.quietFinish),
+            // Missing in older saves/backups -> already welcomed (see Prefs).
+            if (p.has("welcomed")) p.optBoolean("welcomed", true) else true,
         )
         val blocked = HashSet<String>()
         o.optJSONArray("blocked")?.let { a -> for (i in 0 until a.length()) blocked.add(a.getString(i)) }

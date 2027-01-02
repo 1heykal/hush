@@ -246,7 +246,7 @@ object Widgets {
         val ready = perms && d.blocked.isNotEmpty()
         val last = d.sessions.lastOrNull()?.title
         val task = d.tasks.firstOrNull { it.title == last } ?: d.tasks.firstOrNull()
-        val setup = open(c, if (perms) 4 else 0)   // not ready: Apps sub-screen picks what to block, Today fixes permissions
+        val setup = open(c, if (perms) 4 else 0)   // not ready: Apps tab picks what to block, Focus fixes permissions
 
         rv.setTextViewText(R.id.w_time, Core.clock((task?.focusMin ?: d.prefs.defaultFocus) * 60_000L))
         rv.setTextViewText(R.id.w_title, when {
@@ -416,7 +416,7 @@ object Widgets {
             rv.setOnClickPendingIntent(rows[i], openUrl(c, r.url))
         }
         rv.setOnClickPendingIntent(R.id.w_refresh_btn, act(c, ACT_PICKS_REFRESH))
-        rv.setOnClickPendingIntent(R.id.w_picks_head, open(c, 2))   // Read tab
+        rv.setOnClickPendingIntent(R.id.w_picks_head, open(c, 2))   // Plan > Ideas
         rv.setOnClickPendingIntent(R.id.w_root, open(c, 2))
         return rv
     }
@@ -438,7 +438,7 @@ object Widgets {
         }
     }
 
-    /** Widget refresh tap: same bump as the Read tab's Refresh, then the new trio is shown. */
+    /** Widget refresh tap: same bump as Ideas' Refresh, then the new trio is shown. */
     fun refreshPicks(c: Context) {
         Daily.bumpRefresh(c)
         recordShown(Daily.recs(c))

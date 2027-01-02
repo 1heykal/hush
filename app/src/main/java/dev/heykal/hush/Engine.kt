@@ -466,7 +466,7 @@ object Engine {
         val p = Store.data.value.prefs
         val next = adv.active
         when (adv.note) {
-            Note.FOCUS_DONE -> Notifier.alert(ctx, p.focusTone,
+            Note.FOCUS_DONE -> Notifier.alert(ctx, if (p.quietFinish) "silent" else p.focusTone,
                 if (a.cycle) "Round done — overtime" else "Focus complete",
                 when {
                     a.cycle && a.round < a.rounds && a.breakMin > 0 ->
@@ -479,7 +479,7 @@ object Engine {
                     a.breakMin > 0 -> "Overtime is running. Take your ${a.breakMin} min break or finish."
                     else -> "Overtime is running. Finish when you're ready."
                 })
-            Note.BREAK_DONE -> Notifier.alert(ctx, p.breakTone, "Break's over",
+            Note.BREAK_DONE -> Notifier.alert(ctx, if (p.quietFinish) "silent" else p.breakTone, "Break's over",
                 when {
                     next != null && a.cycle && a.nextRound ->
                         "Round ${next.round} of ${a.rounds} started. Apps blocked again."
