@@ -37,6 +37,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.geometry.Offset
@@ -2001,6 +2002,14 @@ fun AppsScreen(perms: PermState, fix: Fixes, onBack: (() -> Unit)? = null, onboa
     val split = rows.indexOfFirst { it.pkg !in d.blocked }.let { if (it < 0) rows.size else it }
     val installed = remember(apps) { apps.map { it.pkg } }
     val toAdd = remember(installed, d.blocked) { Core.suspectsToAdd(installed, d.blocked) }
+    // Yesterday's per-app time for the summary card ("They took X of your day
+    // yesterday"); falls back to the archived top-10 when usage is off.
+    val yesterdayUsage by produceState<Map<String, Long>>(emptyMap(), perms.usage) {
+        if (perms.usage) value = withContext(Dispatchers.IO) {
+            val y = LocalDate.now().minusDays(1)
+            runCatching { Usage.times(ctx, Usage.dayStart(y), Usage.dayStart(y.plusDays(1))) }.getOrDefault(emptyMap())
+        }
+    }
     var confirmClear by remember { mutableStateOf(false) }
     var appsMenu by remember { mutableStateOf(false) }
 
@@ -2016,8 +2025,9 @@ fun AppsScreen(perms: PermState, fix: Fixes, onBack: (() -> Unit)? = null, onboa
             }
         }
         Header(
-            "What pulls you away?",
-            "Pick the apps to quiet during focus. Change any time.",
+            if (onboarding) "What pulls you away?" else "Apps",
+            if (onboarding) "Pick the apps to quiet during focus. Change any time."
+            else "Choose what rests during focus",
             back = onBack,
         ) {
             Box {
@@ -2060,11 +2070,6 @@ fun AppsScreen(perms: PermState, fix: Fixes, onBack: (() -> Unit)? = null, onboa
             }
         }
         Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (toAdd.isNotEmpty() && !locked) HButton(
-                "Add the usual suspects (${toAdd.size} found)",
-                { Store.update { it.copy(blocked = it.blocked + toAdd) } },
-                Modifier.fillMaxWidth(), Kind.Soft,
-            )
             OutlinedTextField(
                 q, { q = it }, singleLine = true, placeholder = { Text("Search apps") },
                 leadingIcon = { Glyph(G.Search, color = c.muted, size = 20.dp) },
@@ -2086,8 +2091,103 @@ fun AppsScreen(perms: PermState, fix: Fixes, onBack: (() -> Unit)? = null, onboa
             }
         }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)) {
+            if (!onboarding && q.isBlank()) item(key = "apps_summary") {
+                val blockedApps = apps.filter { it.pkg in d.blocked }
+                val tookYesterday = if (yesterdayUsage.isNotEmpty())
+                    d.blocked.sumOf { yesterdayUsage[it] ?: 0L }
+                else d.days[LocalDate.now().minusDays(1).toString()]?.top
+                    ?.filterKeys { it in d.blocked }?.values?.sum() ?: 0L
+                HCard {
+                    if (blockedApps.isNotEmpty()) {
+                        Row {
+                            blockedApps.take(5).forEachIndexed { i, app ->
+                                val icon by produceState<androidx.compose.ui.graphics.ImageBitmap?>(Apps.iconCached(app.pkg)?.asImageBitmap(), app.pkg) {
+                                    if (value == null) value = withContext(Dispatchers.Default) { Apps.icon(ctx, app.pkg)?.asImageBitmap() }
+                                }
+                                val ic = icon
+                                Box(
+                                    Modifier.offset(x = (-8 * i).dp).size(30.dp).clip(CircleShape)
+                                        .background(c.accentSoft).border(2.dp, c.surface, CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (ic != null) Image(ic, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                    else Text(app.label.take(1).uppercase(), style = T.label, color = c.accent)
+                                }
+                            }
+                            if (blockedApps.size > 5) Box(
+                                Modifier.offset(x = (-40).dp).size(30.dp).clip(CircleShape)
+                                    .background(c.accentSoft).border(2.dp, c.surface, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) { Text("+${blockedApps.size - 5}", style = T.label, color = c.accent) }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            if (d.blocked.isEmpty()) "No apps" else "${d.blocked.size} app${if (d.blocked.size == 1) "" else "s"}",
+                            style = T.title, color = c.ink,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (d.blocked.isEmpty()) "blocked yet" else "blocked during focus",
+                            style = T.body, color = c.muted, modifier = Modifier.padding(bottom = 3.dp),
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        when {
+                            d.blocked.isEmpty() -> "Pick the ones that pull you away below."
+                            tookYesterday > 0 -> "They took ${Core.dur(tookYesterday)} of your day yesterday."
+                            else -> "They rest while you focus."
+                        },
+                        style = T.small, color = c.muted,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                SectionLabel("QUICK ADD")
+                Spacer(Modifier.height(8.dp))
+                val cats = Core.SUSPECT_CATEGORIES.map { (label, pkgs) ->
+                    label to installed.filter { it in pkgs }
+                }.filter { it.second.isNotEmpty() }
+                fun addApps(pkgs: Collection<String>, label: String) {
+                    val missing = pkgs.filter { it !in d.blocked }
+                    if (missing.isEmpty()) {
+                        Toast.makeText(ctx, "$label already blocked", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Store.update { it.copy(blocked = it.blocked + missing) }
+                        Toast.makeText(ctx, "Added ${missing.size} app${if (missing.size == 1) "" else "s"}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                val catRows = cats.chunked(3)
+                catRows.forEachIndexed { rowIdx, rowCats ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        rowCats.forEach { (label, pkgs) ->
+                            Chip(label, pkgs.all { it in d.blocked }) { addApps(pkgs, label) }
+                        }
+                        if (rowIdx == catRows.lastIndex && rowCats.size < 3) Chip(
+                            if (toAdd.isNotEmpty()) "All suspects +${toAdd.size}" else "All suspects",
+                            toAdd.isEmpty() && installed.any { it in Core.USUAL_SUSPECTS },
+                        ) { addApps(installed.filter { it in Core.USUAL_SUSPECTS }, "All suspects") }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                if (cats.isNotEmpty() && cats.size % 3 == 0) {
+                    Chip(
+                        if (toAdd.isNotEmpty()) "All suspects +${toAdd.size}" else "All suspects",
+                        toAdd.isEmpty() && installed.any { it in Core.USUAL_SUSPECTS },
+                    ) { addApps(installed.filter { it in Core.USUAL_SUSPECTS }, "All suspects") }
+                    Spacer(Modifier.height(8.dp))
+                }
+                if (cats.isEmpty()) {
+                    Chip(
+                        if (toAdd.isNotEmpty()) "All suspects +${toAdd.size}" else "All suspects",
+                        toAdd.isEmpty() && installed.any { it in Core.USUAL_SUSPECTS },
+                    ) { addApps(installed.filter { it in Core.USUAL_SUSPECTS }, "All suspects") }
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
             val suspects = apps.filter { it.pkg in Core.USUAL_SUSPECTS }.take(12)
-            if (q.isBlank() && suspects.isNotEmpty()) item(key = "suspects_grid") {
+            if (onboarding && q.isBlank() && suspects.isNotEmpty()) item(key = "suspects_grid") {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     suspects.chunked(4).forEach { rowApps ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -2131,15 +2231,15 @@ fun AppsScreen(perms: PermState, fix: Fixes, onBack: (() -> Unit)? = null, onboa
                     }
                 }
             }
-            if (split > 0) item(key = "h_sel") { SectionLabel("BLOCKED  -  $split") }
+            if (split > 0) item(key = "h_sel") { SectionLabel("BLOCKED") }
             items(rows.subList(0, split), key = { it.pkg }) { app ->
                 val ms = usage[app.pkg] ?: 0L
-                AppRow(app, true, if (perms.usage) Core.usageLine(ms) else null, Core.isHeavy(ms), !locked, Modifier.animateItem())
+                AppRow(app, true, if (perms.usage) Core.usageLine(ms) + if (Core.isHeavy(ms)) " \u00b7 heavy" else "" else null, Core.isHeavy(ms), !locked, Modifier.animateItem())
             }
             if (split < rows.size) item(key = "h_rest") { SectionLabel(if (split > 0) "OTHER APPS" else "ALL APPS") }
             items(rows.subList(split, rows.size), key = { it.pkg }) { app ->
                 val ms = usage[app.pkg] ?: 0L
-                AppRow(app, false, if (perms.usage) Core.usageLine(ms) else null, Core.isHeavy(ms), true, Modifier.animateItem())
+                AppRow(app, false, if (perms.usage) Core.usageLine(ms) + if (Core.isHeavy(ms)) " \u00b7 heavy" else "" else null, Core.isHeavy(ms), true, Modifier.animateItem())
             }
             if (rows.isEmpty() && apps.isNotEmpty()) item(key = "empty") {
                 Text("No apps match \"${q.trim()}\"", style = T.body, color = c.muted, modifier = Modifier.fillMaxWidth().padding(24.dp), textAlign = TextAlign.Center)
@@ -2194,6 +2294,10 @@ fun InsightsScreen(perms: PermState) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Header("Insights", "Are you getting your time back?")
         Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            WinCard(d, usage)
+            MetricCard(d, usage?.today?.values?.sum())
+            StreakCard(d, streak, restoresLeft)
+            BestWindowCard(d)
             DashboardCard(
                 d, streak, usage?.today?.values?.sum(),
                 restoreGap = restoreGap, restoresLeft = restoresLeft,
@@ -2246,6 +2350,279 @@ fun InsightsScreen(perms: PermState) {
         },
         dismissButton = { TextButton(onClick = { confirmRestore = false }) { Text("Cancel", color = c.muted) } },
     )
+}
+
+/**
+ * Insights 10, lead with the win: screen time got back vs yesterday at this
+ * same time of day, with a 7-day screen sparkline. Honest both ways — a
+ * heavier day says so in clay instead of dressing it up. Without usage
+ * access it falls back to today's focused time, which needs no permission.
+ */
+@Composable
+private fun WinCard(d: Data, usage: Usage.Snapshot?) {
+    val c = H.c
+    val today = LocalDate.now()
+    val zone = ZoneId.systemDefault()
+    val focusedToday = remember(d.sessions) {
+        d.sessions.filter { Instant.ofEpochMilli(it.start).atZone(zone).toLocalDate() == today }
+            .sumOf { it.focusMs + it.overtimeMs }
+    }
+    // Last 7 days of screen time, oldest first, today live.
+    val spark = remember(d.days, usage) {
+        (6 downTo 0).map { back ->
+            val date = today.minusDays(back.toLong())
+            if (back == 0) usage?.today?.values?.sum() ?: d.days[date.toString()]?.screenMs ?: 0L
+            else d.days[date.toString()]?.screenMs ?: 0L
+        }
+    }
+    val diff = usage?.let { it.yesterdaySameTime - it.today.values.sum() }
+    HCard {
+        when {
+            diff != null && diff >= 0 -> {
+                Text("YOU GOT BACK", style = T.label, color = c.muted)
+                Text(Core.dur(diff), style = T.display, color = c.moss)
+                Text("less screen time than yesterday, by this time", style = T.small, color = c.muted)
+            }
+            diff != null -> {
+                Text("SCREEN TIME", style = T.label, color = c.muted)
+                Text("+" + Core.dur(-diff), style = T.display, color = c.clay)
+                Text("more than yesterday, by this time. The day is still yours.", style = T.small, color = c.muted)
+            }
+            else -> {
+                Text("FOCUSED TODAY", style = T.label, color = c.muted)
+                Text(Core.dur(focusedToday), style = T.display, color = c.moss)
+                Text("Allow usage access and this card shows the screen time you got back.", style = T.small, color = c.muted)
+            }
+        }
+        if (spark.any { it > 0 }) {
+            Spacer(Modifier.height(12.dp))
+            val line = if (diff != null && diff < 0) c.clay else c.moss
+            Canvas(Modifier.fillMaxWidth().height(36.dp)) {
+                val max = (spark.maxOrNull() ?: 1L).toFloat().coerceAtLeast(1f)
+                val stepX = size.width / (spark.size - 1)
+                val pts = spark.mapIndexed { i, v ->
+                    Offset(stepX * i, size.height - (v / max) * (size.height - 8.dp.toPx()) - 4.dp.toPx())
+                }
+                for (i in 0 until pts.size - 1)
+                    drawLine(line, pts[i], pts[i + 1], strokeWidth = 2.5.dp.toPx(), cap = StrokeCap.Round)
+                drawCircle(line, 4.5.dp.toPx(), pts.last())
+            }
+        }
+    }
+}
+
+/**
+ * One metric at a time (Screen / Focus / Sleep chips), this calendar week
+ * Mon–Sun, today solid and the rest washed, with a dashed goal line:
+ * screen under 3h, focus over 2h, sleep over 8h.
+ */
+@Composable
+private fun MetricCard(d: Data, screenTodayMs: Long?) {
+    val c = H.c
+    val zone = ZoneId.systemDefault()
+    val today = LocalDate.now()
+    val monday = today.minusDays((today.dayOfWeek.value - 1).toLong())
+    var metric by rememberSaveable { mutableIntStateOf(0) }   // 0 screen, 1 focus, 2 sleep
+    val values = remember(d.days, d.sessions, d.sleeps, screenTodayMs, metric) {
+        (0..6).map { i ->
+            val date = monday.plusDays(i.toLong())
+            when (metric) {
+                1 -> d.sessions.filter { Instant.ofEpochMilli(it.start).atZone(zone).toLocalDate() == date }
+                    .sumOf { it.focusMs + it.overtimeMs }
+                2 -> d.sleepMsOn(date)
+                else -> if (date == today) screenTodayMs ?: d.days[date.toString()]?.screenMs ?: 0L
+                    else d.days[date.toString()]?.screenMs ?: 0L
+            }
+        }
+    }
+    val goalMs = when (metric) { 1 -> 2 * 3_600_000L; 2 -> 8 * 3_600_000L; else -> 3 * 3_600_000L }
+    val bar = when (metric) { 1 -> c.moss; 2 -> c.sleep; else -> c.accent }
+    val todayIdx = today.dayOfWeek.value - 1
+    Column {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Screen", "Focus", "Sleep").forEachIndexed { i, label ->
+                Chip(label, metric == i) { metric = i }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        HCard {
+            val dataMax = maxOf(values.maxOrNull() ?: 0L, goalMs)
+            val stepH = listOf(1, 2, 3, 4, 6, 8, 12).firstOrNull { it * 3_600_000L >= dataMax } ?: 16
+            val max = (stepH * 3_600_000L).toFloat()
+            Box(Modifier.fillMaxWidth().height(150.dp)) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val gy = size.height - (goalMs / max) * size.height
+                    drawLine(
+                        c.muted.copy(alpha = 0.7f), Offset(0f, gy), Offset(size.width, gy),
+                        strokeWidth = 1.5.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f),
+                    )
+                }
+                Row(
+                    Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    values.forEachIndexed { i, v ->
+                        Column(
+                            Modifier.weight(1f).fillMaxHeight(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Bottom,
+                        ) {
+                            if (i == todayIdx && v > 0) {
+                                Text(Core.dur(v), style = T.label, color = c.ink, maxLines = 1)
+                                Spacer(Modifier.height(4.dp))
+                            }
+                            Box(
+                                Modifier.fillMaxWidth()
+                                    .fillMaxHeight((v / max).coerceIn(0.02f, 0.82f))
+                                    .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
+                                    .background(bar.copy(alpha = when {
+                                        i > todayIdx -> 0.15f
+                                        i == todayIdx -> 1f
+                                        else -> 0.28f
+                                    })),
+                            )
+                        }
+                    }
+                }
+                Text(
+                    "goal ${Core.dur(goalMs)}", style = T.label, color = c.muted,
+                    modifier = Modifier.align(Alignment.TopEnd),
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                (0..6).forEach { i ->
+                    Text(
+                        monday.plusDays(i.toLong()).dayOfWeek.getDisplayName(DayStyle.NARROW, Locale.getDefault()),
+                        style = T.label, textAlign = TextAlign.Center,
+                        color = if (i == todayIdx) c.ink else c.muted,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Streak at a glance: this week Mon–Sun as circles — orange check for a
+ * real day, ice snowflake for a frozen one (bridges, never counts), a
+ * quiet ring for today still open. Best and freezes left on the right.
+ */
+@Composable
+private fun StreakCard(d: Data, streak: Int, restoresLeft: Int) {
+    val c = H.c
+    val today = LocalDate.now()
+    val monday = today.minusDays((today.dayOfWeek.value - 1).toLong())
+    val real = d.sessionDays()
+    val frozen = d.frozenDays()
+    val best = remember(d.sessions, streak) {
+        val days = real.sorted()
+        var run = 0; var top = 0; var prev: LocalDate? = null
+        for (day in days) {
+            run = if (prev != null && day == prev.plusDays(1)) run + 1 else 1
+            if (run > top) top = run
+            prev = day
+        }
+        maxOf(top, streak)
+    }
+    HCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Streak", style = T.h, color = c.ink, modifier = Modifier.weight(1f))
+            Text(
+                "Best $best · $restoresLeft freeze${if (restoresLeft == 1) "" else "s"} left",
+                style = T.small, color = c.muted,
+            )
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            (0..6).forEach { i ->
+                val date = monday.plusDays(i.toLong())
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(
+                        Modifier.size(38.dp).clip(CircleShape)
+                            .background(
+                                when {
+                                    date in real -> c.sun
+                                    date in frozen -> c.iceSoft
+                                    else -> Color.Transparent
+                                }
+                            )
+                            .border(
+                                1.5.dp,
+                                when {
+                                    date in frozen -> c.ice
+                                    date == today && date !in real -> c.sun
+                                    date in real -> Color.Transparent
+                                    else -> c.line
+                                },
+                                CircleShape,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        when {
+                            date in real -> Glyph(G.Check, color = Color.White, size = 18.dp, weight = 2.6f)
+                            date in frozen -> Glyph(G.Snow, color = c.ice, size = 17.dp)
+                        }
+                    }
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        date.dayOfWeek.getDisplayName(DayStyle.NARROW, Locale.getDefault()),
+                        style = T.label, color = if (date == today) c.ink else c.muted,
+                    )
+                }
+            }
+        }
+        if (streak > 0) {
+            Spacer(Modifier.height(10.dp))
+            Text("$streak day${if (streak == 1) "" else "s"} and counting.", style = T.small, color = c.muted)
+        }
+    }
+}
+
+/**
+ * Best focus window as a day bar (6a–12a) with the deep window filled,
+ * from rated sessions. Prompt until enough sessions are rated.
+ */
+@Composable
+private fun BestWindowCard(d: Data) {
+    val c = H.c
+    val zone = ZoneId.systemDefault()
+    val samples = d.sessions.filter { it.rating in 1..3 }
+        .map { Instant.ofEpochMilli(it.start).atZone(zone).hour to it.rating }
+    val best = Core.bestFocusWindow(samples)
+    HCard {
+        Text("BEST FOCUS WINDOW", style = T.label, color = c.muted)
+        Spacer(Modifier.height(12.dp))
+        // Track spans 6 AM to midnight (18h); the 2h window sits inside it.
+        BoxWithConstraints(Modifier.fillMaxWidth().height(10.dp).clip(CircleShape).background(c.line.copy(alpha = 0.55f))) {
+            if (best != null) {
+                val startFrac = ((best.first - 6).coerceIn(0, 16)) / 18f
+                Box(
+                    Modifier.fillMaxHeight().width(maxWidth * (2f / 18f))
+                        .offset(x = maxWidth * startFrac)
+                        .clip(CircleShape).background(c.moss),
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth()) {
+            Text("6a", style = T.label, color = c.muted, modifier = Modifier.weight(1f))
+            Text("12p", style = T.label, color = c.muted, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+            Text("6p", style = T.label, color = c.muted, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+            Text("12a", style = T.label, color = c.muted, modifier = Modifier.weight(1f), textAlign = TextAlign.End)
+        }
+        Spacer(Modifier.height(10.dp))
+        if (best != null) {
+            val fmt = { h: Int -> java.time.LocalTime.of(h % 24, 0).format(DateTimeFormatter.ofPattern("h a")) }
+            Text("${fmt(best.first)} to ${fmt(best.first + 2)}", style = T.h, color = c.ink)
+            Spacer(Modifier.height(2.dp))
+            Text("Deep in ${best.second}% of sessions you rated there.", style = T.small, color = c.muted)
+        } else {
+            Text("Rate sessions after they end and your best window shows up here.", style = T.small, color = c.muted)
+        }
+    }
 }
 
 /**
@@ -2505,11 +2882,6 @@ private fun HeatmapCard(d: Data) {
     // Column = week (oldest first), row = weekday Mon..Sun; last column ends today.
     val start = today.minusDays((weeks * 7 - 1).toLong())
     val levels = listOf(c.line.copy(alpha = 0.55f), c.mossSoft, c.moss.copy(alpha = 0.55f), c.moss.copy(alpha = 0.8f), c.moss)
-    val samples = d.sessions.filter { it.rating in 1..3 }
-        .map { Instant.ofEpochMilli(it.start).atZone(zone).hour to it.rating }
-    val best = Core.bestFocusWindow(samples)
-    val deepPct = Core.deepPercent(d.sessions.map { it.rating })
-
     HCard {
         Text("Your year in focus", style = T.h, color = c.ink)
         Spacer(Modifier.height(12.dp))
@@ -2542,20 +2914,6 @@ private fun HeatmapCard(d: Data) {
             Glyph(G.Snow, color = c.ice, size = 13.dp)
             Spacer(Modifier.width(4.dp))
             Text("Frozen", style = T.small, color = c.ice)
-        }
-        if (best != null || deepPct != null) {
-            Spacer(Modifier.height(12.dp))
-            if (best != null) {
-                val fmt = { h: Int -> java.time.LocalTime.of(h, 0).format(DateTimeFormatter.ofPattern("h a")).lowercase() }
-                Text("Best focus window", style = T.body, color = c.ink)
-                Text("${fmt(best.first)}–${fmt((best.first + 2) % 24)} · deep ${best.second}% of rated sessions there",
-                    style = T.small, color = c.moss)
-            }
-            if (deepPct != null) Text("$deepPct% of rated sessions were deep.", style = T.small, color = c.muted)
-        } else {
-            Spacer(Modifier.height(8.dp))
-            Text("Rate sessions after they end and your best focus window shows up here.",
-                style = T.small, color = c.muted)
         }
     }
 }

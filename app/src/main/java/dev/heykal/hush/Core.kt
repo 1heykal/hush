@@ -459,6 +459,28 @@ object Core {
         "com.discord",
     )
 
+    /** Quick-add categories for the Apps screen (09): label to packages, matched against installed. */
+    val SUSPECT_CATEGORIES: List<Pair<String, Set<String>>> = listOf(
+        "Social" to setOf(
+            "com.instagram.android", "com.instagram.lite", "com.facebook.katana", "com.facebook.lite",
+            "com.twitter.android", "com.twitter.android.lite", "com.snapchat.android",
+            "com.reddit.frontpage", "com.pinterest",
+        ),
+        "Video" to setOf(
+            "com.google.android.youtube", "com.zhiliaoapp.musically", "com.ss.android.ugc.trill",
+            "com.netflix.mediaclient", "tv.twitch.android.app",
+        ),
+        "Messaging" to setOf(
+            "com.whatsapp", "com.whatsapp.w4b", "org.telegram.messenger", "org.telegram.messenger.web",
+            "com.facebook.orca", "com.facebook.mlite", "com.discord",
+        ),
+        "Games" to setOf(
+            "com.supercell.clashofclans", "com.supercell.clashroyale", "com.king.candycrushsaga",
+            "com.roblox.client", "com.mojang.minecraftpe", "com.tencent.ig", "com.dts.freefireth",
+            "com.activision.callofduty.shooter", "com.epicgames.fortnite", "com.miHoYo.GenshinImpact",
+        ),
+    )
+
     /** Usual suspects that are installed and not selected yet. Always additive: never touches the current selection. */
     fun suspectsToAdd(installed: Collection<String>, blocked: Set<String>): Set<String> =
         installed.filterTo(HashSet()) { it in USUAL_SUSPECTS && it !in blocked }
